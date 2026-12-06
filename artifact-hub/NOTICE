@@ -1,0 +1,16 @@
+artifact-hub
+Copyright (c) 2026 jamahr. MIT.
+
+Portions follow ideas from MrSakal/hermes-artifacts (MIT, Copyright (c) 2026 MrSakal), commit e6ce651:
+- artifact_hub_core/paths.py: path confinement approach (resolve, stay inside a root, refuse hidden names and
+  non-regular files), after store.confine().
+- artifact_hub_core/bridge.js: element picking with CSS-selector plus text anchoring and numbered pins, after
+  assets/bridge.js. The code here is an independent, smaller implementation.
+- Comment thread shape (anchor selector/text, author, resolved).
+The MIT license text of that project applies to those ideas and patterns:
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files, to deal in the Software without restriction, subject to the above copyright notice and this
+  permission notice being included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED
+  "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+qrcode-generator 2.0.4 (plugin/dashboard/app/vendor/qrcode.js): MIT, Copyright (c) 2009 Kazuhiko Arase.

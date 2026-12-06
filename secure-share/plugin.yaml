@@ -1,0 +1,12 @@
+name: secure-share
+version: 0.1.0
+description: "One-time secret links between you and Hermes. Hermes asks (or sends) with `secure-share`; you open the link on your phone or computer, type the value (it goes straight to a .env var, a private file or the browser-login vault) or reveal it once. The value never appears in chat. Sits behind the dashboard's own sign-in."
+author: jamahr
+kind: standalone
+manifest_version: 2
+api_version: 1
+requires_hermes: ">=0.21.5"
+license: MIT
+tags: [secrets, mobile, vault]
+provides_tools: []
+provides_hooks: []

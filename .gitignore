@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+.env
+*.env
+secrets/
+secure-share/tests/shots-out/
+.DS_Store

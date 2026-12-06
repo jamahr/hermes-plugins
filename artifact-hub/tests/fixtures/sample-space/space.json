@@ -1,0 +1,13 @@
+{
+  "id": "sample-space",
+  "title": "Sample Space",
+  "question": "Is the sample service healthy?",
+  "suggestions": [
+    "Does anything need me?",
+    "What changed this week?"
+  ],
+  "bot": "sample-bot",
+  "icon": "pulse",
+  "order": 10,
+  "created_at": "2026-01-01"
+}

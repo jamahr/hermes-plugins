@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Q4 strategy deck</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#111;color:#fff;overflow:hidden}
+.slide{position:absolute;inset:0;display:none;flex-direction:column;justify-content:center;padding:6vw;background:linear-gradient(135deg,#1d2433,#2b3a55)}
+.slide.on{display:flex}
+.slide h1{font-size:clamp(28px,5vw,64px);margin:0 0 .4em;line-height:1.1}
+.slide p{font-size:clamp(16px,2vw,26px);max-width:34em;opacity:.85}
+#n{position:fixed;right:16px;bottom:12px;font-size:14px;opacity:.7}
+</style></head><body>
+<section class="slide on" id="s1"><h1>Q4 strategy</h1><p>Where we are, where we are going, and what we need from you.</p></section>
+<section class="slide" id="s2"><h1>Three priorities</h1><p>Ship the hub, close the comment loop, and make decks first class.</p></section>
+<section class="slide" id="s3"><h1>What we need</h1><p>One decision on public links and a restart window on Friday.</p></section>
+<div id="n">1 / 3</div>
+<script>
+var i=0,s=document.querySelectorAll('.slide');
+function go(k){i=Math.max(0,Math.min(s.length-1,k));s.forEach(function(e,j){e.classList.toggle('on',j===i)});document.getElementById('n').textContent=(i+1)+' / '+s.length}
+document.addEventListener('keydown',function(e){if(e.key==='ArrowRight'||e.key===' ')go(i+1);if(e.key==='ArrowLeft')go(i-1)});
+document.addEventListener('click',function(e){if(e.clientX>innerWidth/2)go(i+1);else go(i-1)});
+</script></body></html>

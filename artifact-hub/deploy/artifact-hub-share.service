@@ -1,0 +1,24 @@
+# Draft only: install manually via deploy/install.sh --share; do not start without approval.
+[Unit]
+Description=Artifact hub public share server
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/python3 /usr/local/lib/artifact-hub/share_server.py --shares /var/lib/artifact-hub/shares --port 9131
+Restart=on-failure
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/artifact-hub/shares
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

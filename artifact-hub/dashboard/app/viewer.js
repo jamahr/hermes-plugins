@@ -1,0 +1,692 @@
+// The artifact viewer: sandboxed frame, live reload, comment mode, threads panel, Present.
+import { h, ic, icon, clear, edited, ago, short, $, $$ } from "./util.js";
+import { api, renderUrl } from "./api.js";
+import { markdownEl } from "./markdown.js";
+import { openItemMenu, applyInstallMeta, resetInstallMeta, shareSheet, installSheet, restoreVersion, errorBlock } from "./menu.js";
+import { openSheet, closePopover, openPopover, placeNear, toast, isPhone, isWide } from "./ui.js";
+
+const POLL_MS = 3000;
+const ME = "owner";
+// Everything the frame sends is untrusted: strings stay strings (shown as text only), numbers must be finite.
+const plain = (v, n) => String(typeof v === "string" ? v : "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, n);
+const num = (v, d = 0) => { const n = typeof v === "number" ? v : NaN; return Number.isFinite(n) ? Math.max(-1e5, Math.min(1e5, n)) : d; };
+const cleanRect = (r) => { r = r && typeof r === "object" ? r : {}; return { x: num(r.x ?? r.left), y: num(r.y ?? r.top), width: Math.max(0, num(r.width)), height: Math.max(0, num(r.height)) }; };
+const cleanAnchor = (a) => {
+  if (!a || typeof a !== "object") return null;
+  const pct = (v) => { const n = typeof v === "number" && Number.isFinite(v) ? v : 0.5; return Math.min(1, Math.max(0, n)); };
+  return { selector: plain(a.selector, 500), text: plain(a.text, 120), xpct: pct(a.xpct), ypct: pct(a.ypct), snippet: typeof a.snippet === "string" ? a.snippet.slice(0, 2000) : "" };
+};
+
+export function mountViewer(root, app, id, params) {
+  const S = {
+    item: null, version: params.v ? parseInt(params.v, 10) || null : null, threads: [], jobs: new Map(), drafts: {},
+    commentMode: false, commentTrusted: false, panelOpen: false, showResolved: false, selected: null, frameReady: false, lastY: 0, pendingScroll: null,
+    positions: new Map(), presenting: false, errorMsg: null, errorDismissed: false, bust: 0, latestSeen: 0, alive: true,
+    min: params.chrome === "min" || /[?&]chrome=min/.test(location.search), panelEl: null, sig: "", tab: "comments", askTarget: null, panelSheet: null, showResolvedAsks: false,
+  };
+  const timers = new Set();
+  const cleanups = [];
+  const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); cleanups.push(() => t.removeEventListener(ev, fn, opt)); };
+
+  // ---------- skeleton of the page ----------
+  const backBtn = h("a", { class: "icon-btn back", href: "#/", "aria-label": "Back to Artifacts", html: icon("back") });
+  const nameBtn = h("button", { class: "vt-name", type: "button", title: "Rename", text: "Loading…" });
+  const subEl = h("div", { class: "vt-sub", text: " " });
+  const commentBtn = h("button", { class: "tb-btn", type: "button", "aria-pressed": "false", "data-act": "comment", title: "Comment (C)" }, ic("comment"), h("span", { class: "tb-label", text: "Comment" }), h("span", { class: "tb-badge", hidden: true }));
+  const presentBtn = h("button", { class: "tb-btn", type: "button", "data-act": "present", title: "Present (P)" }, ic("present"), h("span", { class: "tb-label", text: "Present" }));
+  const shareBtn = h("button", { class: "tb-btn", type: "button", "data-act": "share", title: "Share" }, ic("share"), h("span", { class: "tb-label", text: "Share" }));
+  const moreBtn = h("button", { class: "tb-btn icon-only", type: "button", "data-act": "more", "aria-label": "More actions", "aria-haspopup": "menu", html: icon("more") });
+  const bar = h("header", { class: "vbar" }, backBtn, h("div", { class: "vt" }, nameBtn, subEl), h("div", { class: "tb" }, commentBtn, presentBtn, shareBtn, moreBtn));
+  const banners = h("div", { class: "banners" });
+  const frame = h("iframe", { class: "frame", title: "Artifact", sandbox: "allow-scripts allow-popups allow-modals allow-forms allow-downloads", referrerpolicy: "no-referrer", allow: "fullscreen" });
+  const loading = h("div", { class: "frame-loading", role: "status", "aria-label": "Loading" }, h("div", { class: "spinner" }));
+  const pending = h("div", { class: "pending-outline", hidden: true });
+  const cbar = h("div", { class: "cbar", hidden: true },
+    h("span", { class: "cbar-hint" }, ic("comment", 18), h("span", { text: "Tap to comment" })),
+    h("button", { class: "btn small", type: "button", "data-act": "threads", text: "Threads" }),
+    h("button", { class: "btn small primary", type: "button", "data-act": "done", "aria-label": "Exit comments", title: "Exit comments", text: "Exit" }));
+  const exitPresent = h("button", { class: "present-exit", type: "button", "aria-label": "Exit full screen", hidden: true, html: icon("close") });
+  const stage = h("div", { class: "stage" }, frame, loading, pending, cbar, exitPresent);
+  const panel = h("aside", { class: "panel", "aria-label": "Comments", hidden: true });
+  const body = h("div", { class: "vbody" }, stage, panel);
+  const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, banners, body);
+  root.replaceChildren(view);
+  view.classList.add("is-loading");
+  loading.hidden = false;
+
+  // back: stay inside the app (history depth counter)
+  backBtn.addEventListener("click", (e) => { e.preventDefault(); app.back(); });
+
+  // ---------- load ----------
+  async function load() {
+    try {
+      S.item = await api.item(id);
+    } catch (e) {
+      if (!S.alive || e.status === 401) return;
+      loading.hidden = true;
+      view.classList.add("failed");
+      const block = e.status === 404
+        ? h("div", { class: "empty" }, h("div", { class: "empty-ic", html: icon("doc", 28) }), h("h3", { text: "This artifact isn't here" }), h("p", { class: "muted", text: "It may have been deleted or the link is wrong." }), h("a", { class: "btn primary", href: "#/", text: "Go to Artifacts" }))
+        : errorBlock(e, () => { view.classList.remove("failed"); body.querySelector(".empty")?.remove(); loading.hidden = false; load(); });
+      body.replaceChildren(block);
+      nameBtn.textContent = e.status === 404 ? "Not found" : "Couldn't load";
+      return;
+    }
+    if (!S.alive) return;
+    S.latestSeen = S.item.current_version;
+    applyInstallMeta(S.item);
+    paintBar();
+    setFrame();
+    api.comments(id).then((r) => { S.threads = r.threads || []; paintAll(); }).catch(() => {});
+    if (params.install === "1") { history.replaceState(history.state, "", location.hash.replace(/[?&]install=1/, "").replace(/\?$/, "")); setTimeout(() => installSheet(ctxFor()), 400); }
+    timers.add(setInterval(tick, POLL_MS));
+  }
+
+  function setFrame(bust) {
+    S.frameReady = false;
+    S.pendingScroll = bust ? S.lastY : null;
+    S.bust = bust ? ++S.bust : S.bust;
+    loadingTimer();
+    frame.src = renderUrl(id, S.version, S.bust || 0);
+  }
+  let lt;
+  function loadingTimer() {
+    clearTimeout(lt);
+    view.classList.add("is-loading");
+    lt = setTimeout(() => { loading.hidden = false; }, bustDelay());
+    setTimeout(() => { if (S.alive) { view.classList.remove("is-loading"); loading.hidden = true; } }, 9000);
+  }
+  const bustDelay = () => (S.bust ? 350 : 0);
+  on(frame, "load", () => { view.classList.remove("is-loading"); loading.hidden = true; clearTimeout(lt); });
+
+  // ---------- bar + banners ----------
+  function paintBar() {
+    const it = S.item;
+    nameBtn.textContent = it.title;
+    const v = S.version;
+    subEl.textContent = (v ? "Viewing v" + v + " of " + it.current_version : edited(it.updated_at) + " · v" + it.current_version);
+    if (it.share) subEl.append(" · ", h("span", { class: "public-badge" }, ic("globe", 14), " Public"));
+    const open = S.threads.filter((t) => t.status === "open").length || (S.threads.length ? 0 : it.open_comments || 0);
+    const badge = commentBtn.querySelector(".tb-badge");
+    // one count on screen at a time: the toolbar badge only while the Comments panel (which shows it) is closed
+    const panelVisible = !!(S.panelEl && S.panelEl.isConnected && (S.panelEl !== panel || isWide()));
+    badge.hidden = !open || S.commentMode || panelVisible; badge.textContent = String(open);
+    commentBtn.setAttribute("aria-label", "Comment" + (open ? ", " + open + " open" : ""));
+    commentBtn.disabled = !!v;
+    commentBtn.title = v ? "Go back to the latest version to comment" : "Comment (C)";
+    commentBtn.classList.toggle("active", S.commentMode);
+    commentBtn.setAttribute("aria-pressed", String(S.commentMode));
+    commentBtn.querySelector(".tb-label").textContent = S.commentMode ? "Exit comments" : "Comment";
+    const wantIcon = S.commentMode ? "close" : "comment";
+    if (commentBtn.dataset.icon !== wantIcon) { commentBtn.dataset.icon = wantIcon; commentBtn.querySelector(".ico").replaceWith(ic(wantIcon)); }
+    commentBtn.setAttribute("aria-label", S.commentMode ? "Exit comments" : "Comment" + (open ? ", " + open + " open" : ""));
+    paintBanners();
+  }
+
+  function paintBanners() {
+    clear(banners);
+    const it = S.item; if (!it) return;
+    if (S.version) {
+      banners.append(h("div", { class: "banner info", role: "status", "data-banner": "old" }, h("span", { class: "b-text", text: "Viewing v" + S.version }),
+        h("button", { class: "btn small", type: "button", text: "Restore this version", onclick: () => restoreVersion(ctxFor(), it, S.version, null) }),
+        h("a", { class: "btn small", href: "#/a/" + encodeURIComponent(id), text: "Back to latest" })));
+    }
+    if (it.source_status === "missing") banners.append(h("div", { class: "banner warn", role: "status", "data-banner": "missing" }, ic("alert", 18), h("span", { class: "b-text", text: "The source file is missing. Showing the last saved copy." })));
+    if (S.errorMsg && !S.errorDismissed) {
+      banners.append(h("div", { class: "banner err", role: "alert", "data-banner": "error" }, ic("alert", 18), h("span", { class: "b-text", text: "This page hit an error" }),
+        h("button", { class: "btn small", type: "button", "data-act": "fix", text: "Ask Hermes to fix it", onclick: askFix }),
+        h("button", { class: "icon-btn tiny", type: "button", "aria-label": "Dismiss", onclick: () => { S.errorDismissed = true; paintBanners(); }, html: icon("close", 16) })));
+    }
+  }
+
+  // The error text comes from the page itself (untrusted). Never send it for the user: put it in the Ask box, as quoted
+  // text they can read and edit, and let them press Ask themselves.
+  function askFix() {
+    const msg = plain(S.errorMsg, 300);
+    S.errorDismissed = true; paintBanners();
+    S.drafts.ask = "The page reported this error (text from the page itself): “" + msg + "”\nPlease find the cause and fix it.";
+    S.tab = "ask"; S.askTarget = null; S.selected = null;
+    openThreads(null, false, "ask");
+    setTimeout(() => { const ta = S.panelEl && S.panelEl.querySelector('[data-draft="ask"]'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } }, 0);
+    toast("Check the error text, then press Ask Hermes");
+  }
+
+  // ---------- rename inline ----------
+  function startRename() {
+    if (!S.item) return;
+    const input = h("input", { class: "vt-edit", type: "text", value: S.item.title, maxlength: "120", "aria-label": "Title", enterkeyhint: "done" });
+    nameBtn.replaceWith(input);
+    input.focus(); input.select();
+    let done = false;
+    const finish = async (save) => {
+      if (done) return; done = true;
+      const t = input.value.trim();
+      input.replaceWith(nameBtn);
+      if (save && t && t !== S.item.title) {
+        try { S.item = await api.patch(id, { title: t }); S.item.versions = S.item.versions; applyInstallMeta(S.item); paintBar(); toast("Renamed to " + short(S.item.title)); } catch (e) { toast(e.detail || "Couldn't rename."); }
+      }
+    };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } });
+    input.addEventListener("blur", () => finish(true));
+  }
+  nameBtn.addEventListener("click", startRename);
+
+  // ---------- frame messaging ----------
+  const post = (type, data) => { try { frame.contentWindow && frame.contentWindow.postMessage(Object.assign({ source: "artifact-hub", type }, data || {}), "*"); } catch (_) {} };
+
+  on(window, "message", (e) => {
+    if (e.source !== frame.contentWindow) return;
+    const d = e.data;
+    if (!d || d.source !== "artifact-hub" || typeof d.type !== "string") return;
+    switch (d.type) {
+      case "ready":
+        S.frameReady = true; loading.hidden = true; view.classList.remove("is-loading");
+        post("mode", { comment: S.commentMode });
+        sendPins();
+        if (S.pendingScroll) { post("scrollto", { y: S.pendingScroll }); S.pendingScroll = null; }
+        break;
+      case "pick": { // only while the parent itself turned comment mode on from a trusted click or key
+        const a = cleanAnchor(d.anchor);
+        if (S.commentMode && S.commentTrusted && a) openComposer(a, cleanRect(d.rect));
+        break;
+      }
+      case "pinclick":
+        if (typeof d.tid === "string" && S.threads.some((t) => t.id === d.tid)) openThreads(d.tid, true);
+        break;
+      case "clusterclick":
+        if (Array.isArray(d.tids) && d.tids.length) openClusterList(d.tids.filter((x) => typeof x === "string" && S.threads.some((t) => t.id === x)).slice(0, 50), cleanRect(d.rect));
+        break;
+      case "anchors":
+        if (Array.isArray(d.positions)) { S.positions = new Map(d.positions.slice(0, 500).filter((p) => p && typeof p.tid === "string").map((p) => [p.tid, p.rect ? cleanRect(p.rect) : null])); if (S.panelEl) renderPanel(); }
+        break;
+      case "error":
+        if (!S.errorMsg && typeof d.message === "string") { S.errorMsg = plain(d.message, 300); paintBanners(); }
+        break;
+      case "scroll":
+        if (typeof d.y === "number" && Number.isFinite(d.y)) S.lastY = d.y;
+        break;
+      case "key": // the frame may only ask to close things (Esc). It cannot toggle comment or present mode.
+        if (d.key === "Escape") { if (!this_onEscape()) { /* nothing to close */ } }
+        break;
+      case "modeexit": // the bridge leaves comment mode itself on Esc
+        if (S.commentMode) setCommentMode(false, true);
+        break;
+      case "mode":
+        if (d.comment === false && S.commentMode) setCommentMode(false, true);
+        break;
+    }
+  });
+
+  // Pin numbers count the open threads in the order they were made (1..N), then any resolved ones, so the numbers on
+  // the page and in the panel always add up to what you can see.
+  const numbered = () => {
+    const by = (a, b) => String(a.created_at).localeCompare(String(b.created_at));
+    const anchored = S.threads.filter((t) => t.anchor);
+    const open = anchored.filter((t) => t.status === "open").sort(by);
+    const rest = anchored.filter((t) => t.status !== "open").sort(by);
+    return new Map(open.concat(rest).map((t, i) => [t.id, i + 1]));
+  };
+  // The frame draws the pins; it can't read our CSS, so hand it the same accent the panel avatars use.
+  function pinStyle() {
+    const cs = getComputedStyle(document.documentElement);
+    const v = (k, d) => cs.getPropertyValue(k).trim() || d;
+    return { accent: v("--accent", "#b4532f"), ink: v("--accent-ink", "#ffffff"), soft: v("--accent-soft", "rgba(180, 83, 47, 0.1)") };
+  }
+  function sendPins() {
+    const nums = numbered();
+    const cur = S.item ? S.item.current_version : 0;
+    post("pins", { showResolved: S.showResolved, active: S.selected, style: pinStyle(), pins: S.threads.filter((t) => t.anchor).map((t) => ({
+      tid: t.id, n: nums.get(t.id), anchor: t.anchor, status: t.status, old: !!(t.anchor.version && cur && t.anchor.version < cur) })) });
+  }
+
+  function setBox(el, left, top, width, height, position) {
+    const px = (n) => Math.round(num(n)) + "px";
+    if (position) el.style.position = position;
+    el.style.left = px(left); el.style.top = px(top); el.style.width = px(width); el.style.height = px(height);
+  }
+
+  // ---------- comment mode ----------
+  function setCommentMode(on, fromFrame, trusted) {
+    if (on && S.version) { toast("Go back to the latest version to comment."); return; }
+    S.commentMode = on;
+    S.commentTrusted = !!on && trusted === true;
+    if (!fromFrame) post("mode", { comment: on });
+    if (isWide()) S.panelOpen = on;
+    cbar.hidden = !on || !isPhone();
+    document.documentElement.classList.toggle("has-cbar", on && isPhone());
+    if (!on) { closeComposer(); }
+    view.classList.toggle("commenting", on);
+    syncPanel();
+    paintBar();
+  }
+
+  function syncPanel() {
+    const show = isWide() && S.panelOpen;
+    panel.hidden = !show;
+    view.classList.toggle("with-panel", show);
+    if (show) { S.panelEl = panel; renderPanel(); }
+    else if (S.panelEl === panel) S.panelEl = null;
+    // The frame is resized by the panel: tell nothing, the bridge repositions pins itself.
+  }
+
+  commentBtn.addEventListener("click", (e) => setCommentMode(!S.commentMode, false, e.isTrusted));
+  cbar.querySelector('[data-act="done"]').addEventListener("click", () => setCommentMode(false));
+  cbar.querySelector('[data-act="threads"]').addEventListener("click", () => openThreads(null));
+
+  // composer (popover on desktop, sheet on phone)
+  let composer = null;
+  function closeComposer() { if (composer) { const c = composer; composer = null; c.close(); } pending.hidden = true; }
+
+  function openComposer(anchor, rect) {
+    closeComposer();
+    anchor = Object.assign({}, anchor, { version: S.item.current_version });
+    const fr = frame.getBoundingClientRect();
+    rect = cleanRect(rect);
+    const r = { left: fr.left + rect.x, top: fr.top + rect.y, width: rect.width, height: rect.height };
+    r.right = r.left + r.width; r.bottom = r.top + r.height;
+    // dotted outline over the picked element while writing (numbers only: nothing from the frame is parsed as CSS)
+    const sr = stage.getBoundingClientRect();
+    setBox(pending, r.left - sr.left, r.top - sr.top, r.width, r.height);
+    pending.hidden = false;
+    const label = (anchor.text || anchor.selector || "this element").replace(/\s+/g, " ").slice(0, 70);
+    const form = buildComposer({ label, onCancel: () => closeComposer(), onPost: async (text, send, btn) => {
+      btn.disabled = true;
+      try {
+        const res = await api.addComment(id, { anchor, body: text, send_to_agent: send });
+        if (send) markHintSeen();
+        mergeThread(res.thread); trackJob(res.job);
+        closeComposer();
+        toast(send ? "Sent to Hermes" : "Comment added");
+        if (isWide() && S.panelOpen) selectThread(res.thread.id, false);
+      } catch (e) { btn.disabled = false; toast(e.detail || "Couldn't post that comment."); }
+    } });
+    if (isPhone()) {
+      const sh = openSheet({ title: "Comment", className: "sheet-composer", render: (b) => b.append(form.el), onClose: () => { if (composer && composer.sheet === sh) { composer = null; pending.hidden = true; } } });
+      composer = { sheet: sh, close: () => sh.close() };
+    } else {
+      const virt = h("div", { class: "virt-anchor" });
+      setBox(virt, r.left, r.top, Math.max(1, r.width), Math.max(1, r.height), "fixed");
+      virt.style.pointerEvents = "none";
+      document.body.append(virt);
+      const pop = openPopover(virt, (el) => { el.classList.add("composer"); el.append(form.el); }, { role: "dialog", className: "composer-pop", focusFirst: false, place: (el, rr) => {
+        const sr = stage.getBoundingClientRect(), w = el.offsetWidth, hh = el.offsetHeight, vh = window.innerHeight, g = 12;
+        const clampTop = (t) => Math.round(Math.max(sr.top + 8, Math.min(t, vh - hh - 8)));
+        const cx = rr.left + (typeof anchor.xpct === "number" ? anchor.xpct : 0.5) * rr.width;
+        if (rr.width < sr.width * 0.4 && rr.right + g + w <= sr.right - 8) { el.style.left = Math.round(rr.right + g) + "px"; el.style.top = clampTop(rr.top) + "px"; }
+        else if (rr.width < sr.width * 0.4 && rr.left - g - w >= sr.left + 8) { el.style.left = Math.round(rr.left - g - w) + "px"; el.style.top = clampTop(rr.top) + "px"; }
+        else {
+          // wide element: sit just under the click point, not centred on the whole element
+          const left = Math.round(Math.max(sr.left + 8, Math.min(cx - 40, sr.right - w - 8)));
+          let top = rr.bottom + g; if (top + hh > vh - 8) top = rr.top - g - hh;
+          el.style.left = left + "px"; el.style.top = clampTop(top) + "px";
+        }
+      }, restoreFocus: false, onClose: () => { virt.remove(); if (composer && composer.pop === pop) { composer = null; pending.hidden = true; } } });
+      composer = { pop, close: () => pop.close() };
+      pop.el.querySelector("textarea").focus();
+    }
+  }
+
+  function buildComposer({ label, onCancel, onPost }) {
+    const ta = h("textarea", { class: "field", rows: "3", placeholder: "Describe what to change, or ask a question", "aria-label": "Comment", maxlength: "4000" });
+    const send = h("input", { type: "checkbox", checked: true, id: "snd" + Math.random().toString(36).slice(2, 6) });
+    const post = h("button", { class: "btn primary", type: "button", text: "Post", "data-act": "post" });
+    const submit = () => { const t = ta.value.trim(); if (!t) { ta.focus(); return; } onPost(t, send.checked, post); };
+    post.addEventListener("click", submit);
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onCancel(); } });
+    const el = h("div", { class: "composer-form" },
+      h("div", { class: "composer-on muted small", text: "On: " + label }),
+      ta,
+      h("label", { class: "check", for: send.id }, send, h("span", { text: "Send to Hermes" })),
+      hintSeen() ? null : h("p", { class: "hint small muted", "data-hint": "send", text: SEND_HINT }),
+      h("div", { class: "btn-row" }, h("button", { class: "btn", type: "button", text: "Cancel", onclick: onCancel }), post));
+    return { el };
+  }
+
+  // ---------- threads ----------
+  function mergeThread(t) {
+    if (!t) return;
+    const i = S.threads.findIndex((x) => x.id === t.id);
+    if (i >= 0) S.threads[i] = t; else S.threads.push(t);
+    paintAll();
+  }
+  function paintAll() { paintBar(); sendPins(); if (S.panelEl) renderPanel(); }
+
+  async function refreshThreads() {
+    try { const r = await api.comments(id); S.threads = r.threads || []; paintAll(); } catch (_) {}
+  }
+
+  const jobsRunning = (tid) => { for (const j of S.jobs.values()) if (j.thread_id === tid && (j.status === "queued" || j.status === "running")) return j; return null; };
+  // how many other requests are in front of this job (server value from /poll, else position in what we know)
+  function jobAhead(j) {
+    if (j.status !== "queued") return 0;
+    if (typeof j.ahead === "number") return j.ahead;
+    let n = 0;
+    for (const o of S.jobs.values()) { if (o.id === j.id) break; if (o.status === "queued" || o.status === "running") n += 1; }
+    return n;
+  }
+  function jobLabel(j) {
+    const n = jobAhead(j);
+    return j.status === "queued" && n > 0 ? "Queued behind " + n + " other request" + (n === 1 ? "" : "s") : "Hermes is working…";
+  }
+  async function cancelJob(j) {
+    try {
+      const r = await api.cancelJob(id, j.id);
+      S.jobs.set(r.id, r);
+      toast("Cancelled");
+      renderPanel();
+    } catch (e) { toast(e.status === 409 ? "That request already started." : (e.detail || "Couldn't cancel.")); tick(true); }
+  }
+  const SEND_HINT = "Hermes replies here and can edit the page";
+  const hintSeen = () => { try { return localStorage.getItem("ah.sendHint") === "1"; } catch (_) { return true; } };
+  const markHintSeen = () => { try { localStorage.setItem("ah.sendHint", "1"); } catch (_) {} };
+
+  function trackJob(job) {
+    if (!job || !job.id) return;
+    S.jobs.set(job.id, job);
+    if (S.panelEl) renderPanel();
+    const t = setInterval(async () => {
+      if (!S.alive) { clearInterval(t); return; }
+      try {
+        const j = await api.job(id, job.id);
+        const prev = S.jobs.get(j.id) || {};
+        S.jobs.set(j.id, Object.assign({}, prev, j, j.status === "queued" ? {} : { ahead: 0 }));
+        if (j.status !== "queued" && j.status !== "running") {
+          clearInterval(t); timers.delete(t);
+          await refreshThreads();
+          tick(true);
+        } else if (S.panelEl) renderPanel();
+      } catch (e) { if (e.status === 404) { clearInterval(t); timers.delete(t); } }
+    }, 2000);
+    timers.add(t);
+  }
+
+  function selectThread(tid, focusFrame) {
+    S.selected = tid;
+    const t = S.threads.find((x) => x.id === tid);
+    if (t) { S.tab = t.anchor ? "comments" : "ask"; S.askTarget = !t.anchor && t.status === "open" ? tid : null; }
+    sendPins(); // the active pin lifts and gets a ring
+    if (S.panelEl) {
+      renderPanel();
+      const el = S.panelEl.querySelector(`.thread[data-tid="${CSS.escape(tid)}"]`);
+      if (el) el.scrollIntoView({ block: "nearest" });
+    }
+    if (focusFrame && t && t.anchor) post("focus", { tid });
+  }
+  function deselectThread() { S.selected = null; S.askTarget = null; sendPins(); renderPanel(); }
+
+  function openThreads(tid, fromPin, tab) {
+    const want = tid && S.threads.find((t) => t.id === tid);
+    if (want && want.status === "resolved" && want.anchor && !S.showResolved) { S.showResolved = true; sendPins(); }
+    if (tab) S.tab = tab;
+    if (isWide()) { S.panelOpen = true; syncPanel(); }
+    else if (!S.panelEl || !S.panelEl.isConnected) {
+      const sh = openSheet({ title: "", ariaLabel: "Comments", className: "sheet-threads", focus: false, render: (b) => { S.panelEl = b; }, onClose: () => { S.panelEl = null; S.panelSheet = null; } });
+      S.panelSheet = sh;
+      sh && renderPanel();
+    }
+    if (tid) selectThread(tid, !fromPin);
+    else renderPanel();
+  }
+
+  // "+N" badge: a small list of the threads stacked on one element
+  function openClusterList(tids, rect) {
+    const nums = numbered();
+    const items = tids.map((tid) => S.threads.find((t) => t.id === tid)).filter(Boolean);
+    const build = (el, close) => el.append(
+      h("div", { class: "cluster-title", text: items.length + " comments on this element" }),
+      h("ul", { class: "cluster-list" }, items.map((t) => h("li", {}, h("button", { class: "cluster-item", type: "button", "data-tid": t.id, onclick: () => { close(); openThreads(t.id, false); } },
+        h("span", { class: "tnum", text: String(nums.get(t.id) || "") }),
+        h("span", { class: "grow", text: (t.messages[0] && t.messages[0].body) || "" }))))));
+    if (isPhone()) { openSheet({ title: items.length + " comments here", className: "sheet-cluster", render: (b, { close }) => build(b, close) }); return; }
+    const fr = frame.getBoundingClientRect();
+    rect = cleanRect(rect);
+    const virt = h("div", { class: "virt-anchor" });
+    setBox(virt, fr.left + rect.x, fr.top + rect.y, rect.width || 26, rect.height || 26, "fixed");
+    virt.style.pointerEvents = "none";
+    document.body.append(virt);
+    openPopover(virt, (el, { close }) => { el.classList.add("cluster-pop"); build(el, close); }, { role: "dialog", className: "cluster-pop-wrap", onClose: () => virt.remove(), restoreFocus: false });
+  }
+
+  const panelTab = (key, label, count) => h("button", { class: "seg-b" + (S.tab === key ? " on" : ""), type: "button", role: "tab", "aria-selected": String(S.tab === key), "data-tab": key, onclick: () => { if (S.tab !== key) { S.tab = key; S.selected = null; S.askTarget = null; sendPins(); renderPanel(); } } },
+    label, count ? h("span", { class: "count", text: String(count) }) : null);
+
+  function renderPanel() {
+    const host = S.panelEl; if (!host || !host.isConnected) return;
+    const ae = document.activeElement;
+    const keep = ae && host.contains(ae) && ae.dataset && ae.dataset.draft ? { key: ae.dataset.draft, a: ae.selectionStart, b: ae.selectionEnd } : null;
+    const nums = numbered();
+    const anchored = S.threads.filter((t) => t.anchor), page = S.threads.filter((t) => !t.anchor);
+    const open = anchored.filter((t) => t.status === "open");   // in pin order: 1, 2, 3 ...
+    const resolved = anchored.filter((t) => t.status === "resolved");
+
+    const head = h("div", { class: "panel-head" },
+      h("div", { class: "seg panel-tabs", role: "tablist", "aria-label": "Comments and questions" }, panelTab("comments", "Comments", open.length), panelTab("ask", "Ask", 0)),
+      isWide()
+        ? h("button", { class: "icon-btn", type: "button", "aria-label": "Close comments", "data-act": "close-panel", onclick: () => { setCommentMode(false); S.panelOpen = false; syncPanel(); }, html: icon("close") })
+        : h("button", { class: "icon-btn", type: "button", "aria-label": "Close", "data-act": "close-sheet", onclick: () => { if (S.panelSheet) S.panelSheet.close(); }, html: icon("close") }));
+
+    let content;
+    if (S.tab === "ask") {
+      const target = S.askTarget && S.threads.find((t) => t.id === S.askTarget && t.status === "open");
+      const chip = target ? h("div", { class: "reply-chip" }, h("span", { class: "grow small muted", text: "Replying to “" + String((target.messages[0] || {}).body || "").replace(/\s+/g, " ").slice(0, 48) + "”" }),
+        h("button", { class: "icon-btn tiny", type: "button", "aria-label": "Start a new question instead", "data-act": "ask-new", onclick: () => { S.askTarget = null; S.selected = null; sendPins(); renderPanel(); }, html: icon("close", 16) })) : null;
+      const ask = h("div", { class: "ask" }, chip,
+        textareaDraft("ask", target ? "Reply to Hermes" : "Ask about this page", 2),
+        h("button", { class: "btn small primary", type: "button", "data-act": "ask", text: target ? "Reply" : "Ask Hermes", onclick: (e) => sendAsk(e.currentTarget, target) }));
+      const pageOpen = page.filter((t) => t.status === "open").reverse(), pageDone = page.filter((t) => t.status === "resolved").reverse();
+      const ordered = pageOpen.concat(S.showResolvedAsks ? pageDone : []);
+      const empty = !ordered.length ? h("div", { class: "empty small-empty", "data-empty": "ask" }, h("p", { class: "muted", text: "Ask Hermes about the whole page. Questions and answers show up here." })) : null;
+      const doneToggle = pageDone.length ? h("div", { class: "panel-sub" }, h("label", { class: "switch", title: "Show answered and resolved questions" }, h("input", { type: "checkbox", checked: S.showResolvedAsks, "data-act": "show-resolved-asks", onchange: (e) => { S.showResolvedAsks = e.target.checked; renderPanel(); } }), h("span", { class: "switch-ui" }), h("span", { class: "small", text: "Show resolved (" + pageDone.length + ")" }))) : null;
+      content = [ask, doneToggle, h("div", { class: "threads" }, ordered.map((t) => threadCard(t, null)), empty)];
+    } else {
+      const toggle = h("label", { class: "switch", title: "Show resolved threads" }, h("input", { type: "checkbox", checked: S.showResolved, "data-act": "show-resolved", onchange: (e) => { S.showResolved = e.target.checked; sendPins(); renderPanel(); } }), h("span", { class: "switch-ui" }), h("span", { class: "small", text: "Show resolved" + (resolved.length ? " (" + resolved.length + ")" : "") }));
+      const list = open.concat(S.showResolved ? resolved : []);
+      const empty = !list.length ? h("div", { class: "empty small-empty", "data-empty": "threads" },
+        h("p", { class: "muted", text: anchored.length ? "No open comments. Nice." : (S.commentMode ? "Click anything on the page to leave a comment." : "No comments yet. Turn on Comment, then click anything on the page.") })) : null;
+      content = [h("div", { class: "panel-sub" }, toggle), h("div", { class: "threads" }, list.map((t) => threadCard(t, nums.get(t.id))), empty)];
+    }
+    host.replaceChildren(head, ...content.filter(Boolean));
+    if (keep) { const el = host.querySelector(`[data-draft="${CSS.escape(keep.key)}"]`); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(keep.a, keep.b); } catch (_) {} } }
+  }
+
+  async function sendAsk(btn, target) {
+    const t = (S.drafts.ask || "").trim(); if (!t) return;
+    btn.disabled = true;
+    try {
+      const r = target ? await api.reply(id, target.id, { body: t, send_to_agent: true }) : await api.addComment(id, { anchor: null, body: t, send_to_agent: true });
+      S.drafts.ask = "";
+      mergeThread(r.thread); trackJob(r.job); selectThread(r.thread.id, false);
+    } catch (er) { btn.disabled = false; toast(er.detail || "Couldn't send that."); }
+  }
+
+  function textareaDraft(key, placeholder, rows) {
+    const ta = h("textarea", { class: "field", rows: String(rows || 2), placeholder, "aria-label": placeholder, "data-draft": key });
+    ta.value = S.drafts[key] || "";
+    ta.addEventListener("input", () => { S.drafts[key] = ta.value; });
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ta.closest(".ask, .reply")?.querySelector('button[data-act="ask"], button[data-act="reply"]')?.click(); } });
+    return ta;
+  }
+
+  function messageEl(m) {
+    const mine = m.author !== "hermes";
+    return h("div", { class: "msg " + (mine ? "me" : "hermes") },
+      h("div", { class: "msg-head" }, h("strong", { text: mine ? "You" : "Hermes" }), h("span", { class: "muted small", text: ago(m.ts) })),
+      mine ? h("div", { class: "msg-body", text: m.body }) : markdownEl(m.body, "msg-body md"));
+  }
+
+  function threadCard(t, n) {
+    const first = t.messages[0] || { body: "" };
+    const last = t.messages[t.messages.length - 1] || first;
+    const sel = S.selected === t.id;
+    const working = jobsRunning(t.id);
+    const orphan = t.anchor && S.positions.has(t.id) && S.positions.get(t.id) == null && t.status === "open";
+    const oldV = t.anchor && t.anchor.version && S.item && t.anchor.version < S.item.current_version;
+    const ctxText = t.anchor ? (t.anchor.text ? "On “" + String(t.anchor.text).replace(/\s+/g, " ").slice(0, 36) + "”" : "") : "About this page";
+    // collapsed row: the thread's first message as its title, then who spoke last, a one-line preview of that
+    // message and how many replies there are
+    const replies = Math.max(0, t.messages.length - 1);
+    const who = last.author === "hermes" ? "Hermes" : "You";
+    const preview = String(last.body || "").replace(/\s+/g, " ").trim().slice(0, 70);
+    const meta = replies ? who + ": " + preview + " · " + replies + (replies === 1 ? " reply" : " replies") : who + " · " + ago(first.ts);
+    const sub = working && !sel
+      ? h("span", { class: "working" }, h("span", { class: "spinner sm" }), jobLabel(working))
+      : sel ? ctxText : h("span", { class: "thead-line", text: meta });
+    const head = h("button", { class: "thread-head", type: "button", "aria-expanded": String(sel), onclick: () => (S.selected === t.id ? deselectThread() : selectThread(t.id, true)) },
+      h("span", { class: "tnum" + (t.anchor ? "" : " page") + (oldV ? " old" : ""), html: t.anchor ? "" : icon("doc", 14), text: t.anchor ? String(n) : null }),
+      h("span", { class: "thead-main" },
+        // when expanded the first message is shown below as a message, so it is not repeated as a title
+        sel ? null : h("span", { class: "thead-text", text: first.body }),
+        h("span", { class: "thead-sub muted small" }, sub,
+          orphan ? h("span", { class: "chip warn", text: "Element changed" }) : null,
+          oldV ? h("span", { class: "chip", title: "This comment was left on an older version", text: "on v" + t.anchor.version }) : null)),
+      t.status === "resolved" ? h("span", { class: "chip ok", text: "Resolved" }) : null);
+    const card = h("div", { class: "thread" + (sel ? " selected" : "") + (t.status === "resolved" ? " resolved" : ""), data: { tid: t.id } }, head);
+    if (sel) {
+      const inlineReply = t.anchor && t.status === "open";
+      const quote = t.anchor && t.anchor.text ? String(t.anchor.text).replace(/\s+/g, " ").trim().slice(0, 80) : "";
+      card.append(h("div", { class: "thread-body" },
+        quote ? h("div", { class: "thread-quote muted small", "data-quote": "anchor", text: "“" + quote + "”" }) : null,
+        t.messages.map(messageEl),
+        working ? h("div", { class: "working-line", role: "status" }, h("span", { class: "spinner sm" }), h("span", { text: jobLabel(working) }),
+          working.status === "queued" && jobAhead(working) > 0 ? h("button", { class: "link-small", type: "button", "data-act": "cancel-job", text: "Cancel", onclick: () => cancelJob(working) }) : null) : null,
+        inlineReply ? h("div", { class: "reply" },
+          textareaDraft(t.id, "Reply", 2),
+          h("div", { class: "reply-row" },
+            h("label", { class: "check small" }, h("input", { type: "checkbox", checked: S.drafts["snd" + t.id] !== false, "data-snd": t.id, onchange: (e) => { S.drafts["snd" + t.id] = e.target.checked; } }), h("span", { text: "Send to Hermes" })),
+            h("button", { class: "btn small primary", type: "button", "data-act": "reply", text: "Reply", onclick: (e) => replyTo(t, e.currentTarget) })),
+          hintSeen() ? null : h("p", { class: "hint small muted", "data-hint": "send", text: SEND_HINT })) : null,
+        h("div", { class: "thread-actions" },
+          t.status === "open"
+            ? h("button", { class: "btn small", type: "button", "data-act": "resolve", text: "Resolve", onclick: () => setStatus(t, "resolved") })
+            : h("button", { class: "btn small", type: "button", "data-act": "reopen", text: "Reopen", onclick: () => setStatus(t, "open") }))));
+    }
+    return card;
+  }
+
+  async function replyTo(t, btn) {
+    const text = (S.drafts[t.id] || "").trim(); if (!text) return;
+    btn.disabled = true;
+    try {
+      const send = S.drafts["snd" + t.id] !== false;
+      const r = await api.reply(id, t.id, { body: text, send_to_agent: send });
+      S.drafts[t.id] = "";
+      if (send) markHintSeen();
+      mergeThread(r.thread); trackJob(r.job);
+    } catch (e) { btn.disabled = false; toast(e.detail || "Couldn't send that reply."); }
+  }
+
+  async function setStatus(t, status) {
+    try {
+      const r = await api.setThread(id, t.id, status);
+      if (status === "resolved" && S.selected === t.id) { S.selected = null; S.askTarget = null; }
+      mergeThread(r.thread);
+      if (status === "resolved") toast("Thread resolved", { action: { label: "Undo", fn: () => setStatus(r.thread, "open") } });
+    } catch (e) { toast(e.detail || "Couldn't update the thread."); }
+  }
+
+  // ---------- poll / live reload ----------
+  let ticking = false;
+  async function tick(force) {
+    if (!S.item || ticking || (document.visibilityState !== "visible" && !force)) return;
+    ticking = true;
+    try {
+      const p = await api.poll(id);
+      if (!S.alive) return;
+      const sig = p.current_version + "|" + p.open_comments + "|" + (p.jobs || []).map((j) => j.id + j.status).join(",");
+      let jobsChanged = false;
+      for (const j of p.jobs || []) { const o = S.jobs.get(j.id); if (!o || o.status !== j.status || o.ahead !== j.ahead) { S.jobs.set(j.id, Object.assign({}, o || {}, j)); jobsChanged = true; } }
+      // jobs we thought were running but the server no longer lists as active: finished elsewhere
+      for (const [jid, j] of S.jobs) if ((j.status === "queued" || j.status === "running") && !(p.jobs || []).some((x) => x.id === jid)) { S.jobs.set(jid, Object.assign({}, j, { status: "done" })); }
+      if (p.current_version !== S.latestSeen) {
+        const was = S.latestSeen; S.latestSeen = p.current_version;
+        S.item = await api.item(id);
+        if (!S.version) { setFrame(true); toast("Updated to v" + p.current_version); }
+        else toast("A newer version (v" + p.current_version + ") is available");
+        paintBar();
+        refreshThreads();
+      } else if (sig !== S.sig) {
+        if (S.sig) { const tid = null; await refreshThreads(); }
+        S.item.updated_at = p.updated_at || S.item.updated_at;
+        S.item.open_comments = p.open_comments;
+        paintBar();
+      }
+      S.sig = sig;
+      if (jobsChanged && S.panelEl) renderPanel();
+      subEl.textContent = S.version ? "Viewing v" + S.version + " of " + S.item.current_version : edited(S.item.updated_at) + " · v" + S.item.current_version;
+    } catch (_) { /* transient: next tick retries */ } finally { ticking = false; }
+  }
+  on(document, "visibilitychange", () => { if (document.visibilityState === "visible") tick(true); });
+
+  // ---------- menu / share / present ----------
+  function ctxFor() {
+    return {
+      item: S.item, where: "viewer", version: S.version,
+      navigate: app.navigate,
+      changed: (it) => { S.item = Object.assign({}, S.item, it); applyInstallMeta(S.item); paintBar(); },
+      refresh: () => { tick(true); S.latestSeen = S.item.current_version; setFrame(true); refreshThreads(); toast("Refreshed"); },
+      rename: startRename,
+      removed: () => app.navigate("#/", true),
+      restoredTo: () => app.navigate("#/a/" + encodeURIComponent(id), true),
+    };
+  }
+  moreBtn.addEventListener("click", () => { if (S.item) openItemMenu(moreBtn, Object.assign(ctxFor(), { restored: () => app.navigate("#/a/" + encodeURIComponent(id), true) })); });
+  shareBtn.addEventListener("click", () => { if (S.item) shareSheet(ctxFor()); });
+  presentBtn.addEventListener("click", () => present(!S.presenting));
+
+  async function present(on) {
+    if (on === S.presenting) return;
+    S.presenting = on;
+    view.classList.toggle("presenting", on);
+    exitPresent.hidden = !on;
+    if (on) {
+      closeComposer(); if (S.commentMode) setCommentMode(false);
+      let real = false;
+      try { if (stage.requestFullscreen) await stage.requestFullscreen(); else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen(); } catch (_) {}
+      await new Promise((r) => setTimeout(r, 60));
+      real = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      view.classList.toggle("fake-fs", !real);
+      setTimeout(() => { try { frame.focus(); } catch (_) {} }, 50);
+    } else {
+      view.classList.remove("fake-fs");
+      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (_) {} }
+    }
+  }
+  on(document, "fullscreenchange", () => { if (!document.fullscreenElement && S.presenting) present(false); });
+  exitPresent.addEventListener("click", () => present(false));
+
+  // ---------- keys ----------
+  on(document, "keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+    if (document.querySelector(".sheet")) return;
+    if (e.key === "c" && !S.version && S.item) { e.preventDefault(); setCommentMode(!S.commentMode, false, e.isTrusted); }
+    else if (e.key === "p" && S.item) { e.preventDefault(); present(!S.presenting); }
+  });
+
+  on(window, "resize", () => { if (S.alive) { if (isWide() !== (S.panelEl === panel) && (S.commentMode || S.panelOpen)) { S.panelEl = null; syncPanel(); } cbar.hidden = !S.commentMode || !isPhone(); } });
+
+  load();
+
+  function this_onEscape() { return api2.onEscape(); }
+  const api2 = {
+    onEscape() {
+      if (S.presenting) { present(false); return true; }
+      if (composer) { closeComposer(); return true; }
+      if (S.commentMode) { setCommentMode(false); return true; }
+      if (S.panelOpen && isWide()) { S.panelOpen = false; syncPanel(); return true; }
+      return false;
+    },
+    unmount() {
+      S.alive = false;
+      timers.forEach((t) => clearInterval(t));
+      cleanups.forEach((f) => f());
+      clearTimeout(lt);
+      document.documentElement.classList.remove("has-cbar");
+      closeComposer(); closePopover();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      resetInstallMeta();
+    },
+  };
+  return api2;
+}

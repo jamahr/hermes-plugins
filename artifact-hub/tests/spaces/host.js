@@ -1,0 +1,4 @@
+import { mountSpace } from '../../dashboard/app/spaces.js';
+const params = new URLSearchParams(location.search);
+const ctx = { apiBase:'/api/plugins/hermes-spaces', renderBase:'/api/plugins/artifact-hub', theme:params.get('theme') || 'light', toast:message => { const n=document.createElement('div'); n.textContent=message; n.setAttribute('role','alert'); document.body.append(n); }, navigate:hash => location.hash=hash, setTitle:title => {document.title=title}, async fetchJSON(url, opts={}) { const o={credentials:'same-origin', ...opts}; if (o.body && typeof o.body === 'object') {o.body=JSON.stringify(o.body);o.headers={'Content-Type':'application/json'};} const r=await fetch(url,o); const body=await r.json(); if (!r.ok) throw new Error(body.detail || body.error || r.status); return body; } };
+window.mounted = await mountSpace(document.querySelector('#app'),'sample-space',ctx);

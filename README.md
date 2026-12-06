@@ -1,0 +1,37 @@
+[![Three phone screens: Hermes asks for an API key, Hermes sends a password you tap Reveal on, and the password shown once.](secure-share/docs/images/01-phone-ask-send-reveal.png)](secure-share/)
+
+# Hermes plugins
+
+**Small, tested plugins for a self-hosted Hermes Agent.**
+
+[Hermes Agent](https://hermes-agent.nousresearch.com) is the open-source AI agent from Nous Research that you run on your own server.
+
+**Who it is for:** people who run their own Hermes. One folder per plugin, each with its own README and tests.
+
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![status: prototype](https://img.shields.io/badge/status-prototype-informational)
+
+> **Prototype:** built with AI, not security-audited. Each plugin's README has a Limits section.
+
+## Plugins
+
+| Plugin | What it does | Status | Install |
+|---|---|---|---|
+| [secure-share](secure-share/) | One-time links that keep your passwords and API keys out of the agent chat. | prototype | `cp -r secure-share ~/.hermes/plugins/secure-share && hermes plugins enable secure-share` |
+| [artifact-hub](artifact-hub/) | A private home for HTML artifacts and Spaces, on the dashboard and desktop. | prototype | `cp -r artifact-hub ~/.hermes/plugins/artifact-hub && hermes plugins enable artifact-hub` |
+
+## Using a plugin
+
+1. Clone this repo.
+2. Copy the plugin folder into `~/.hermes/plugins/`.
+3. Run `hermes plugins enable <name>` and restart the dashboard if the plugin's README says so.
+
+Read the plugin's own README first, especially its Limits section.
+
+## Security
+
+See [SECURITY.md](SECURITY.md). This repo handles secrets, so please report problems privately.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

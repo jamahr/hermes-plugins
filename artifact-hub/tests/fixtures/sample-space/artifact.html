@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+<title>Sample Space</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; font: 14px/1.45 system-ui, sans-serif; color: #222; background: #fff; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { margin: 4px 0 12px; }
+  button { font: inherit; padding: 6px 12px; margin: 0 6px 6px 0; cursor: pointer; }
+  .card { border: 1px solid #ccc; border-radius: 8px; padding: 12px; margin: 10px 0; max-width: 100%; overflow-wrap: anywhere; }
+  .sheet { display: none; position: fixed; inset: auto 0 0 0; max-height: 70vh; overflow: auto; background: #f6f6f6; border-top: 1px solid #aaa; padding: 12px 16px; }
+  .sheet.on { display: block; }
+</style>
+</head>
+<body>
+<h1 id="title">Sample Space</h1>
+<p id="headline"></p>
+<div class="card" id="card">
+  <strong id="item-title"></strong>
+  <p id="item-detail"></p>
+  <button data-open="item:0">Details</button>
+  <button data-ask="Walk me through the synthetic item. Change nothing.">Ask about this</button>
+  <span class="approve" id="slot"><button data-approve="0">Approve…</button></span>
+</div>
+<aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-title">
+  <button class="cls" id="sh-close" title="Close">×</button>
+  <h4 id="sh-title" tabindex="-1">Details</h4>
+  <div id="sh-body"></div>
+</aside>
+<script>
+(() => {
+  const S = window.SPACE || {}, B = S.brief || {}, items = B.items || [];
+  const fnv = t => { let h = 0x811c9dc5; for (const b of new TextEncoder().encode(t)) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); };
+  const keyOf = i => items[i] && items[i].approve ? fnv(String(items[i].approve).trim()) : '';
+  const $ = id => document.getElementById(id);
+  const sheet = $('sheet');
+  $('headline').textContent = B.headline || '';
+  if (items[0]) { $('item-title').textContent = items[0].title; $('item-detail').textContent = items[0].detail; }
+  let JOBS = S.jobs || [], confirming = null, pendingKey = null, actError = {};
+  function renderApprove() {
+    const slot = $('slot'), key = keyOf(0);
+    const job = JOBS.filter(j => j.key === key).sort((a, b) => b.started_at - a.started_at)[0];
+    if (!items[0]) { slot.textContent = ''; return; }
+    if (job) slot.textContent = 'Approval ' + job.state;
+    else if (pendingKey) slot.textContent = 'Waiting for the approval dialog…';
+    else if (confirming) slot.innerHTML = '<button data-go="0">Yes, go</button><button data-cancel="1">Cancel</button>';
+    else slot.innerHTML = '<button data-approve="0">Approve…</button>' + (actError[key] ? ' ' + actError[key] : '');
+  }
+  document.addEventListener('click', e => {
+    const t = e.target.closest && e.target.closest('[data-open],[data-approve],[data-go],[data-cancel],#sh-close'); if (!t) return;
+    if (t.id === 'sh-close') { sheet.classList.remove('on'); return; }
+    if (t.dataset.open != null) { $('sh-body').textContent = items[0] ? items[0].detail : ''; sheet.classList.add('on'); return; }
+    e.preventDefault();
+    if (t.dataset.approve != null) confirming = keyOf(0);
+    else if (t.dataset.cancel) confirming = null;
+    else if (t.dataset.go != null) { pendingKey = keyOf(0); confirming = null; window.space && window.space.act && window.space.act(0, pendingKey); }
+    renderApprove();
+  });
+  window.addEventListener('message', e => {
+    if (e.source !== window.parent) return;
+    const d = e.data || {};
+    if (d.type === 'hermes-space-jobs' && Array.isArray(d.jobs)) { JOBS = d.jobs; pendingKey = null; renderApprove(); }
+    if (d.type === 'hermes-space-act-error') { actError[d.key] = d.error; pendingKey = null; renderApprove(); }
+  });
+  renderApprove();
+  if (window.space && window.space.ready) window.space.ready();
+})();
+</script>
+</body>
+</html>

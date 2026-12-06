@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""artifact-hub CLI: publish an HTML file and print its URL; list artifacts; show comments. Stdlib only.
+
+    artifact-hub publish PATH [--title T] [--project P]
+    artifact-hub list [--archived]
+    artifact-hub comments [ID] [--all]
+"""
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parent.parent
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("artifact_hub_plugin", PLUGIN / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["artifact_hub_plugin"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="artifact-hub")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("publish"); p.add_argument("path"); p.add_argument("--title"); p.add_argument("--project")
+    l = sub.add_parser("list"); l.add_argument("--archived", action="store_true")
+    c = sub.add_parser("comments"); c.add_argument("id", nargs="?"); c.add_argument("--all", action="store_true")
+    a = ap.parse_args(argv)
+    mod = _load()
+    paths, store = mod._imports()
+    if a.cmd == "publish":
+        try:
+            res = mod.publish_path(a.path, a.title, a.project, {"session_id": None, "platform": "cli", "tool": "artifact-hub"})
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: {getattr(exc, 'detail', exc)}", file=sys.stderr)
+            return 1
+        print(res["url"])
+        return 0
+    if a.cmd == "list":
+        for it in store.get_store().list_items(archived=a.archived):
+            print(f"{it['id']}\tv{it['current_version']}\t{it['open_comments']} open\t{it['title']}\t{it['viewer_url']}")
+        return 0
+    args = {"status": "all" if a.all else "open"}
+    if a.id:
+        args["id"] = a.id
+    print(json.dumps(json.loads(mod._tool_comments(args)), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

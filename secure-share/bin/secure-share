@@ -1,0 +1,6 @@
+#!/bin/sh
+# Secure Share CLI wrapper. Runs cli.py with the Python named in SECURE_SHARE_PYTHON (default: python3).
+# Use the Python that runs Hermes, because cli.py imports Hermes's own modules.
+SELF=$(readlink -f "$0")
+HERE=$(dirname "$SELF")/..
+exec "${SECURE_SHARE_PYTHON:-python3}" "$HERE/cli.py" "$@"

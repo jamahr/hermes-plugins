@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Signups chart</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>body{font:16px system-ui,sans-serif;color:var(--foreground);background:var(--background);max-width:40rem;margin:0 auto;padding:1.5rem}</style>
+</head>
+<body>
+<h1>Signups by week</h1>
+<p id="note" style="color:var(--muted-foreground)">Loaded from a CDN script; renders blank offline.</p>
+<canvas id="c" width="600" height="300"></canvas>
+<script>
+  window.addEventListener('load', function () {
+    if (!window.Chart) { document.getElementById('note').textContent = 'chart.js did not load (offline).'; return; }
+    new Chart(document.getElementById('c'), { type: 'bar', data: { labels: ['W1','W2','W3','W4'], datasets: [{ label: 'Signups', data: [12, 19, 8, 24], backgroundColor: '#3b6cf6' }] }, options: { animation: false } });
+  });
+</script>
+</body>
+</html>

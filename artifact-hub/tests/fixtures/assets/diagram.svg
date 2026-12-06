@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="736" height="150" viewBox="0 0 736 150" role="img" aria-label="Bill flow: introduced, committee, floor vote">
+<style>
+  .bg{fill:#eef2ff}.node{fill:#3b6cf6}.num{fill:#fff}.lbl{fill:#1e2a55}.line{stroke:#3b6cf6}.head{fill:#3b6cf6}
+  @media (prefers-color-scheme: dark){.bg{fill:#1c2340}.node{fill:#7b9bff}.num{fill:#10162e}.lbl{fill:#dbe3ff}.line{stroke:#7b9bff}.head{fill:#7b9bff}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" width="736" height="150" rx="8"/>
+<g font-family="system-ui,sans-serif" text-anchor="middle">
+<circle class="node" cx="120" cy="62" r="28"/><text class="num" x="120" y="70" font-size="22" font-weight="700">1</text><text class="lbl" x="120" y="118" font-size="15">Introduced</text>
+<circle class="node" cx="368" cy="62" r="28"/><text class="num" x="368" y="70" font-size="22" font-weight="700">2</text><text class="lbl" x="368" y="118" font-size="15">Committee</text>
+<circle class="node" cx="616" cy="62" r="28"/><text class="num" x="616" y="70" font-size="22" font-weight="700">3</text><text class="lbl" x="616" y="118" font-size="15">Floor vote</text>
+</g>
+<path class="line" d="M156 62H326" stroke-width="3" marker-end="url(#a)" fill="none"/>
+<path class="line" d="M404 62H574" stroke-width="3" marker-end="url(#a)" fill="none"/>
+</svg>

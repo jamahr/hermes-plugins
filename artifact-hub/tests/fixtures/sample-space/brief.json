@@ -1,0 +1,25 @@
+{
+  "updated_at": "2026-01-02T09:00:00Z",
+  "status": "warn",
+  "decision": {
+    "call": "act",
+    "headline": "One fake item to review",
+    "effort": "one minute",
+    "cost_of_waiting": "None in this test"
+  },
+  "headline": "Sample data only: one synthetic item.",
+  "summary": "This Space is a synthetic fixture for the test harness.",
+  "examined": "Nothing real.",
+  "items": [
+    {
+      "title": "Synthetic harness fix",
+      "status": "warn",
+      "detail": "Safe test fixture.",
+      "fix_summary": "Fake repair",
+      "effort": "one minute",
+      "approve": "I approve a fake local job. Change nothing."
+    }
+  ],
+  "predictions": [],
+  "notified": {}
+}
