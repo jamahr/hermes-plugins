@@ -3,7 +3,7 @@
   "label": "Artifacts",
   "description": "HTML artifacts with one private URL each, comments the agent acts on, versions and export.",
   "icon": "Layout",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "tab": { "path": "/artifact-hub", "hidden": true },
   "entry": "dist/index.js",
   "api": "plugin_api.py"

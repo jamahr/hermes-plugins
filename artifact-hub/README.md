@@ -4,18 +4,33 @@ A dashboard and desktop home for published HTML artifacts and Hermes Spaces. Art
 
 ## Mac desktop app
 
-The plugin installs straight from this repository. It adds an **ARTIFACTS** tab to the top of the left sidebar, beside **SESSIONS** and **BOTS**. The tab lists your pinned and recent artifacts and your Spaces; click a row to open it in the main area, or **Open all** for the full page (also reachable from the ⌘K palette: *Open Artifacts*). Right-click the tab strip to hide or show the tab. It has no close button.
+The plugin installs straight from this repository. It adds one **Library** row to the left sidebar (right after Messaging). The row opens a page listing your pinned and recent pages and decks and your Spaces. Clicking a Space opens it in the Spaces page, so Ask and Approve work there. Press ⌘K and run *Open Library* to reach it from anywhere. There is no sidebar tab: the SESSIONS | BOTS | tab slot is left free for another plugin. The row is named Library because core Hermes already has its own *Artifacts* row.
 
 1. In Hermes Desktop, connect to the intended remote backend and open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/artifact-hub` (equivalently `https://github.com/jamahr/hermes-plugins#artifact-hub`). The final segment after the repository is the subdirectory; there is no separate subdirectory field.
 3. Review the unverified plugin and its requested target profile, then install and enable both halves (leave **Desktop UI** checked). Set `public_base` to your dashboard's externally reachable URL for web links. Authenticate to the dashboard when the browser asks.
-4. Look for the ARTIFACTS tab beside BOTS at the top of the left sidebar. Optional: to hide the old **Spaces** sidebar entry, flip only its **Desktop UI** switch off in Capabilities → Plugins. **Never click Remove/Uninstall on Spaces**: that deletes the server half that runs every Space (Ask, Approve, data), and this hub reads Spaces through it.
+4. Look for the **Library** row in the left sidebar.
+
+### Sidebar tidy-up
+
+Library also hides two other plugins' sidebar rows, using the desktop's sidebar-preferences contribution (nothing is disabled or removed):
+
+- **Spaces** (`hermes-spaces:nav`): Spaces now live in Library. The Spaces page still opens from ⌘K (*Open Spaces*) and from a Space in Library.
+- **Mac checker** (`mac-checker:nav`): rarely used. It opens from ⌘K (*Open Mac checker*); its status-bar chip is unchanged.
+
+At the bottom of the Library page, the **Sidebar** section has two switches (*Show Spaces in sidebar*, *Show Mac checker in sidebar*) that bring either row back. The choice is stored in this plugin's own storage (`navPrefs`) and survives restarts. On a desktop build too old to support sidebar preferences the rows stay visible and the page says so.
+
+**Never click Remove/Uninstall on Spaces.** That deletes the server half that runs every Space (Ask, Approve, data), and Library reads Spaces through it. To hide its row, use the Library switch above.
 
 ### Updating
 
-With a remote backend, the app's Update button in Capabilities → Plugins refreshes only the backend half; the desktop half on your Mac is its own copy, made by Install from Git. To update it, repeat steps 1–3 with the same repository and open **Advanced → Force reinstall (replace if already installed)** before pressing Install, then restart the app (or use **Rescan** on the Plugins page) so the new tab loads. If the old build left a second **Artifacts** sidebar row, it disappears with the update.
+With a remote backend, the app's Update button in Capabilities → Plugins refreshes only the backend half; the desktop half on your Mac is its own copy, made by Install from Git. To update it:
 
-Ask and Approve remain in the web viewer and the old Spaces plugin.
+1. Open **Capabilities → Plugins → Install from Git** and enter `jamahr/hermes-plugins/artifact-hub` again.
+2. Open **Advanced → Force reinstall (replace if already installed)**, then press Install.
+3. Restart the app (or press **Rescan** on the Plugins page; or ⌘K → *Reload desktop plugins*) so the new row loads.
+
+Upgrading from 0.2.1 removes the ARTIFACTS sidebar tab and adds the Library row.
 
 ## Limits
 
