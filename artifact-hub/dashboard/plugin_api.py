@@ -334,6 +334,8 @@ def get_comments(r):
 
 
 def _maybe_job(s, item_id: str, tid: str, send: bool):
+    if send and jobs.routed_to_desk(item_id):
+        return None  # Desk artifact: the Desk heartbeat reads the thread; no generic edit job
     return jobs.start(s, item_id, tid) if send else None
 
 

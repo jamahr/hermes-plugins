@@ -9,12 +9,12 @@ const fixtures = {
   '/desktop/spaces/desk/document?theme=light': {html:'<h1>Space fixture</h1>'}
 }
 const contributions = [], opened = [], calls = []
-const location = {hash:'#/artifacts'}
+const location = {hash:'#/artifact-hub'}
 const frame = Symbol('SandboxedFrame'), button = Symbol('Button'), empty = Symbol('EmptyState')
 const make = (type, props) => ({type,props:props || {}})
 const sdk = {
   host:{state:{profile:'default'},navigate(p){location.hash='#'+p}},
-  ROUTES_AREA:'routes', SIDEBAR_NAV_AREA:'sidebar', PALETTE_AREA:'palette', Button:button, EmptyState:empty, SandboxedFrame:frame,
+  ROUTES_AREA:'routes', PANES_AREA:'panes', PALETTE_AREA:'palette', Button:button, EmptyState:empty, SandboxedFrame:frame,
   useQuery({queryFn,enabled=true}) { if (!enabled) return {}; const value=queryFn(); return {data:value} },
   useGatewayActivationEpoch:()=>0, useValue:x=>x,
   useEffect:()=>{},useState:init=>[typeof init === 'function'?init():init,()=>{}], jsx:make,jsxs:make,
@@ -23,7 +23,8 @@ const sdk = {
 }
 vm.runInNewContext(code, sdk)
 sdk.plugin.register({register:x=>contributions.push(x),rest:p=>{calls.push(p);if(!(p in fixtures)) throw Error('unexpected '+p);return fixtures[p]},os:{openExternal:url=>opened.push(url)}})
-assert.equal(contributions.find(c=>c.area==='sidebar').data.label,'Artifacts')
+assert(!contributions.some(c=>c.area==='sidebar.nav'||c.area==='sidebar'), 'no sidebar nav row: the Artifacts entry is the sessions-zone tab')
+assert.equal(contributions.filter(c=>c.area==='panes').length,1)
 const render = contributions.find(c=>c.area==='routes').render
 function expand(n) { if (n == null || n === false || typeof n !== 'object') return n; if (Array.isArray(n)) return n.map(expand); if (typeof n.type === 'function') return expand(n.type(n.props)); return {...n,props:{...n.props,children:expand(n.props.children)}} }
 function all(n) { if (!n || typeof n !== 'object') return []; if (Array.isArray(n)) return n.flatMap(all); return [n,...all(n.props?.children)] }
@@ -34,8 +35,8 @@ all(tree).find(n=>n.type==='button' && text(n).includes('Fixture artifact')).pro
 tree=expand(render()); let f=all(tree).find(n=>n.type===frame)
 assert(f && f.props.src.startsWith('data:text/html')); assert(decodeURIComponent(f.props.src).includes('Artifact fixture'))
 all(tree).find(n=>n.type===button && text(n)==='Open in web').props.onClick(); assert.equal(opened[0],'https://example.test/a')
-location.hash='#/artifacts'; tree=expand(render())
+location.hash='#/artifact-hub'; tree=expand(render())
 all(tree).find(n=>n.type==='button' && text(n).includes('Fixture space')).props.onClick()
 tree=expand(render()); f=all(tree).find(n=>n.type===frame)
 assert(f && decodeURIComponent(f.props.src).includes('Space fixture'))
-console.log('PASS sidebar, cards, artifact frame, web link, space frame')
+console.log('PASS no nav row, cards, artifact frame, web link, space frame')

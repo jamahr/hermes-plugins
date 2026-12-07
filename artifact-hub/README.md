@@ -4,12 +4,16 @@ A dashboard and desktop home for published HTML artifacts and Hermes Spaces. Art
 
 ## Mac desktop app
 
-The plugin installs straight from this repository:
+The plugin installs straight from this repository. It adds an **ARTIFACTS** tab to the top of the left sidebar, beside **SESSIONS** and **BOTS**. The tab lists your pinned and recent artifacts and your Spaces; click a row to open it in the main area, or **Open all** for the full page (also reachable from the ⌘K palette: *Open Artifacts*). Right-click the tab strip to hide or show the tab. It has no close button.
 
 1. In Hermes Desktop, connect to the intended remote backend and open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/artifact-hub` (equivalently `https://github.com/jamahr/hermes-plugins#artifact-hub`). The final segment after the repository is the subdirectory; there is no separate subdirectory field.
-3. Review the unverified plugin and its requested target profile, then install and enable both halves. Set `public_base` to your dashboard's externally reachable URL for web links. Authenticate to the dashboard when the browser asks.
-4. Open **Artifacts** in the sidebar. In Capabilities → Plugins, turn off the old **Spaces** desktop UI toggle to avoid a second sidebar entry. Do not remove its backend if you still need it.
+3. Review the unverified plugin and its requested target profile, then install and enable both halves (leave **Desktop UI** checked). Set `public_base` to your dashboard's externally reachable URL for web links. Authenticate to the dashboard when the browser asks.
+4. Look for the ARTIFACTS tab beside BOTS at the top of the left sidebar. Optional: to hide the old **Spaces** sidebar entry, flip only its **Desktop UI** switch off in Capabilities → Plugins. **Never click Remove/Uninstall on Spaces**: that deletes the server half that runs every Space (Ask, Approve, data), and this hub reads Spaces through it.
+
+### Updating
+
+With a remote backend, the app's Update button in Capabilities → Plugins refreshes only the backend half; the desktop half on your Mac is its own copy, made by Install from Git. To update it, repeat steps 1–3 with the same repository and open **Advanced → Force reinstall (replace if already installed)** before pressing Install, then restart the app (or use **Rescan** on the Plugins page) so the new tab loads. If the old build left a second **Artifacts** sidebar row, it disappears with the update.
 
 Ask and Approve remain in the web viewer and the old Spaces plugin.
 

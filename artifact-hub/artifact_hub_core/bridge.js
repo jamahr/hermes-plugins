@@ -346,8 +346,50 @@
       var t = pickTarget(ev);
       if (!t) return;
       ev.preventDefault(); ev.stopPropagation(); if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+      if (Date.now() - lastTouchPick < 600) return; // the click synthesized after a touch pick: already sent
       send("pick", { anchor: anchorFor(t, ev), rect: rectOf(t) });
     }
+
+    // Touch: preventDefault on touchend cancels the browser's synthesized click, so a tap is picked here instead.
+    // A tap = one finger, < TAP_MOVE px of travel, < TAP_MS long. Anything else (scroll, pinch) is left alone.
+    var TAP_MOVE = 10, TAP_MS = 800, touchStartInfo = null, lastTouchPick = 0;
+    function stopOnly(ev) {
+      ev.stopPropagation(); if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+    }
+    function onTouchStart(ev) {
+      try {
+        touchStartInfo = null;
+        if (!commentMode) return;
+        var t = pickTarget(ev);
+        if (!t) return; // pins / markers: their own click handler deals with it
+        var c = ev.changedTouches && ev.changedTouches[0];
+        if (c && ev.touches && ev.touches.length === 1) touchStartInfo = { x: c.clientX, y: c.clientY, at: Date.now(), target: t, moved: false };
+        stopOnly(ev); // never preventDefault here: that would block scrolling
+      } catch (e) {}
+    }
+    function onTouchMove(ev) {
+      try {
+        var s = touchStartInfo, c = ev.changedTouches && ev.changedTouches[0];
+        if (!s || !c) return;
+        if (ev.touches.length !== 1 || Math.abs(c.clientX - s.x) >= TAP_MOVE || Math.abs(c.clientY - s.y) >= TAP_MOVE) s.moved = true;
+      } catch (e) {}
+    }
+    function onTouchEnd(ev) {
+      try {
+        var s = touchStartInfo; touchStartInfo = null;
+        if (!commentMode) return;
+        var t = pickTarget(ev);
+        if (!t) return;
+        var c = ev.changedTouches && ev.changedTouches[0];
+        var tap = s && c && !s.moved && ev.touches.length === 0 && Date.now() - s.at < TAP_MS &&
+          Math.abs(c.clientX - s.x) < TAP_MOVE && Math.abs(c.clientY - s.y) < TAP_MOVE;
+        if (!tap) { stopOnly(ev); return; }
+        ev.preventDefault(); stopOnly(ev);
+        lastTouchPick = Date.now();
+        send("pick", { anchor: anchorFor(s.target, c), rect: rectOf(s.target) });
+      } catch (e) {}
+    }
+    function onTouchCancel() { touchStartInfo = null; }
     function setMode(on) {
       commentMode = !!on;
       ensureHost();
@@ -381,9 +423,13 @@
       try { var t = doc.getElementById(decodeURIComponent(raw.slice(1))); if (t) t.scrollIntoView(); } catch (e) {}
     }
 
-    ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend", "submit", "dblclick", "contextmenu"].forEach(function (n) {
+    ["mousedown", "mouseup", "pointerdown", "pointerup", "submit", "dblclick", "contextmenu"].forEach(function (n) {
       doc.addEventListener(n, swallow, true);
     });
+    doc.addEventListener("touchstart", onTouchStart, true);
+    doc.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
+    doc.addEventListener("touchend", onTouchEnd, true);
+    doc.addEventListener("touchcancel", onTouchCancel, true);
     doc.addEventListener("click", onClick, true);
     doc.addEventListener("click", onLinkClick, false);
     doc.addEventListener("mousemove", onMove, true);

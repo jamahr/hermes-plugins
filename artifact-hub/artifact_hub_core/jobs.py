@@ -242,8 +242,19 @@ def _tmp_base() -> Path:
     return d
 
 
+DESK_ROUTED_PREFIXES = ("the-desk-",)
+
+
+def routed_to_desk(item_id: str) -> bool:
+    """Desk artifacts are a private thread read by a separate heartbeat: comments on one are answers there and never
+    start the generic page-edit job."""
+    return str(item_id).startswith(DESK_ROUTED_PREFIXES)
+
+
 def start(store: Store, item_id: str, thread_id: str) -> dict:
     """Create the job record, take its lease, queue it. Returns the job (status queued)."""
+    if routed_to_desk(item_id):
+        raise Refused("routed_to_desk", "Desk comments go to the Desk heartbeat, not the page-edit job", 409)
     job = store.create_job(item_id, thread_id)
     fd = store.lease(item_id, job["id"])
     if fd is None:
