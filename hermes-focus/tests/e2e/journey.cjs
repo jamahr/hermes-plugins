@@ -7,14 +7,14 @@ const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i < 0 ?
 const WIDTH = +arg('width', 260), DARK = !!arg('dark', false), REAL_CALLS = +arg('real-calls', 0), PORT = +arg('port', 9420 + (WIDTH === 320 ? 1 : 0) + (DARK ? 2 : 0))
 const TAG = `w${WIDTH}-${DARK ? 'dark' : 'light'}`
 const results = []
-const EXPECTED_STEPS = 15 // every journey step must run and pass: a short list is a failure, not a pass
+const EXPECTED_STEPS = 21 // every journey step must run and pass: a short list is a failure, not a pass
 let fatalSeen = null
 
 let shotFn = null
 async function step(name, fn) {
   const t = Date.now()
   try { await fn(); results.push({ step: name, pass: true, ms: Date.now() - t }); console.log('PASS', name) }
-  catch (e) { if (shotFn) await shotFn('fail-' + name.split(' ')[0]).catch(() => {}); results.push({ step: name, pass: false, error: String(e.message || e).split('\n')[0].slice(0, 300) }); console.log('FAIL', name, '::', String(e.message || e).split('\n')[0].slice(0, 300)) }
+  catch (e) { const got = e && e.actual !== undefined ? ' [actual ' + JSON.stringify(e.actual).slice(0, 240) + ' expected ' + JSON.stringify(e.expected).slice(0, 240) + ']' : ''; if (shotFn) await shotFn('fail-' + name.split(' ')[0]).catch(() => {}); results.push({ step: name, pass: false, error: String(e.message || e).split('\n')[0].slice(0, 300) + got }); console.log('FAIL', name, '::', String(e.message || e).split('\n')[0].slice(0, 300) + got) }
 }
 
 
@@ -275,6 +275,153 @@ async function step(name, fn) {
       await page.reload(); await page.waitForTimeout(4000); await (await L.focusTab(page)).click(); await root.waitFor()
       await card(C).waitFor({ timeout: 10000 })
       assert.equal(await page.locator('.hf-card:not(.ghost)').count(), 4)
+    })
+
+    // ---- 16-19: "Focus >" in the Desktop's own session menu: a real Radix context menu on a real sidebar row of the real renderer.
+    // The host lists its own chats, not the synthetic ones, so the sidebar request is answered with its own reply but with the fixture
+    // chats' ids and titles in place of its rows: the rows are then chats the scratch API knows. Nothing else of the host is touched.
+    const be_ = p => `http://127.0.0.1:${PORT}/api/plugins/hermes-focus${p}`
+    const sessionsApi = async () => (await (await fetch(be_('/desktop/sessions?limit=12'))).json()).sessions
+    let E = null, titleE = ''
+    const menuLoc = () => page.locator('[role=menu][aria-label="Session actions"]')
+    const sidRow = id => page.locator(`[data-hf-sid="${id}"]`).first().locator('xpath=ancestor::*[@data-hermes-context-menu-trigger][1]') // the row itself, not the zone that holds every row
+    const openSessionMenu = async id => {
+      await sidRow(id).scrollIntoViewIfNeeded().catch(() => {})
+      await sidRow(id).locator('[data-slot=row-button]').first().click({ button: 'right' })
+      await menuLoc().waitFor({ timeout: 6000 }); await page.waitForTimeout(150)
+    }
+    const focusItem = () => menuLoc().locator('[data-hf-rm-trigger]')
+    const panel = () => page.locator('[data-hf-sub]')
+    const closeMenuByKey = async () => { for (let i = 0; i < 3 && await menuLoc().count(); i++) { await page.keyboard.press('Escape'); await page.waitForTimeout(250) } }
+
+    await step('16 session menu: Focus > follows Appearance and lists Now, Waiting…, Snoozed…, Backlog…', async () => {
+      const all = await sessionsApi(); E = all.filter(s => !s.in_focus)[0]; titleE = E.title // a chat that is not in Focus
+      const rows = [...ids.map(i => all.find(s => s.id === i)), E].filter(Boolean)
+      await context.route(/\/api\/profiles\/sessions\/sidebar/, async route => {
+        const r = await route.fetch(); let j
+        try { j = await r.json() } catch (_) { return route.fulfill({ response: r }) }
+        const tpl = j && j.recents && (j.recents.sessions || [])[0]
+        if (!tpl) return route.fulfill({ response: r })
+        const now = Date.now() / 1000
+        j.recents.sessions = rows.map((s, i) => Object.assign({}, tpl, { id: s.id, title: s.title, parent_session_id: null, last_activity_at: now - 60 * i, started_at: now - 3600 - 60 * i, archived: 0, pinned: false }))
+        return route.fulfill({ response: r, body: JSON.stringify(j), headers: Object.assign({}, r.headers(), { 'content-length': undefined }) })
+      })
+      await page.reload(); await page.waitForTimeout(4000)
+      await page.getByRole('tab', { name: /^sessions$/i }).first().click(); await page.waitForTimeout(800)
+      await page.locator(`[data-hf-sid="${E.id}"]`).first().waitFor({ state: 'attached', timeout: 20000 })
+      // each row carries the hidden marker and the marker takes no room
+      const mk = await page.evaluate(id => { const m = document.querySelector(`[data-hf-sid="${id}"]`); return { hidden: m.hidden, w: m.getBoundingClientRect().width, h: m.getBoundingClientRect().height, disp: getComputedStyle(m).display } }, E.id)
+      assert.deepEqual(mk, { hidden: true, w: 0, h: 0, disp: 'none' })
+      await openSessionMenu(E.id)
+      const names = await menuLoc().evaluate(m => Array.from(m.children).filter(c => /^menuitem/.test(c.getAttribute('role') || '')).map(c => (c.textContent || '').trim()))
+      const i = names.indexOf('Appearance'); assert.ok(i >= 0, JSON.stringify(names))
+      assert.equal(names[i + 1], 'Focus', 'Focus follows Appearance: ' + JSON.stringify(names)); assert.equal(names[i + 2], 'Copy ID', JSON.stringify(names))
+      assert.ok(await focusItem().evaluate(t => t.getAttribute('aria-haspopup') === 'menu' && !!t.querySelector('svg') && !!t.querySelector(':scope > i:last-child')))
+      const same = await focusItem().evaluate(t => { const a = t.previousElementSibling, ca = getComputedStyle(a), ct = getComputedStyle(t); return ['height', 'paddingLeft', 'fontSize', 'color', 'borderRadius', 'display', 'gap'].every(k => ca[k] === ct[k]) })
+      assert.ok(same, 'Focus has the same height, padding, font, colour and gap as Appearance')
+      await focusItem().hover(); await panel().waitFor({ timeout: 3000 }); await page.waitForTimeout(300)
+      const items = await panel().evaluate(p => Array.from(p.querySelectorAll('[data-hf-choice]')).map(x => x.textContent.trim()))
+      assert.deepEqual(items, ['Now', 'Waiting\u2026', 'Snoozed\u2026', 'Backlog\u2026'])
+      assert.equal(await panel().evaluate(p => p.querySelectorAll('[aria-checked=true]').length), 0, 'a chat that is not in Focus has no check')
+      await fits(panel(), 'Focus submenu')
+      await S('21-session-menu-focus')
+      await page.keyboard.press('Escape'); await page.waitForTimeout(200)
+      assert.equal(await panel().count(), 0, 'Escape closes the submenu'); assert.equal(await menuLoc().count(), 1, 'and only the submenu')
+      await closeMenuByKey()
+      assert.equal(await menuLoc().count(), 0)
+      assert.equal(Object.keys((await readState()).items).includes(E.id), false, 'looking added nothing')
+    })
+
+    await step('17 Waiting… from the session menu opens the prompt and keeps focus; committing moves the card', async () => {
+      const before = hooks.calls.length
+      await openSessionMenu(E.id); await focusItem().hover(); await panel().waitFor()
+      await panel().locator('[data-hf-choice=waiting]').click()
+      await page.getByRole('dialog', { name: 'Waiting note' }).waitFor({ timeout: 6000 })
+      await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      await page.waitForTimeout(500)
+      assert.ok(await page.evaluate(() => document.activeElement && document.activeElement.matches('.hf-pop input')), 'the prompt keeps the focus after the host menu has gone')
+      await fits(page.getByRole('dialog', { name: 'Waiting note' }), 'prompt')
+      assert.equal(Object.keys((await readState()).items).includes(E.id), false, 'nothing written before the prompt is committed')
+      await S('22-session-menu-waiting-prompt')
+      await page.keyboard.type('Legal review'); await page.keyboard.press('Enter')
+      for (let i = 0; i < 60 && !((JSON.parse(fs.readFileSync(state, 'utf8')).items[E.id] || {}).note === 'Legal review'); i++) await page.waitForTimeout(100)
+      const st = await readState(); assert.equal(st.items[E.id].status, 'waiting'); assert.equal(st.items[E.id].note, 'Legal review')
+      const posts = hooks.calls.slice(before).filter(c => /^POST \/desktop\/items(\?|$)/.test(c)); assert.equal(posts.length, 1, JSON.stringify(hooks.calls.slice(before)))
+      await (await L.focusTab(page)).click(); await inSec('waiting', E.id).waitFor({ timeout: 6000 })
+      assert.ok((await inSec('waiting', E.id).innerText()).includes('Legal review'))
+      await page.getByRole('tab', { name: /^sessions$/i }).first().click(); await page.waitForTimeout(500)
+    })
+
+    await step('18 a chat already in Focus: its section is checked; Remove from Focus works and Undo restores it', async () => {
+      await openSessionMenu(E.id); await focusItem().hover(); await panel().waitFor()
+      const marks = await panel().evaluate(p => Array.from(p.querySelectorAll('[data-hf-choice]')).map(x => x.getAttribute('data-hf-choice') + ':' + x.getAttribute('aria-checked')))
+      assert.deepEqual(marks, ['now:false', 'waiting:true', 'snoozed:false', 'backlog:false', 'remove:null'])
+      assert.equal(await panel().locator('[role=separator]').count(), 1); assert.equal((await panel().locator('[data-hf-choice=remove]').innerText()).trim(), 'Remove from Focus')
+      await S('23-session-menu-in-focus')
+      await panel().locator('[data-hf-choice=remove]').click()
+      await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      await page.getByText(/Removed from Focus/).first().waitFor({ timeout: 5000 })
+      assert.equal(Object.keys((await readState()).items).includes(E.id), false)
+      const undo = page.getByRole('button', { name: 'Undo' })
+      for (let i = 0; i < 40 && !(await undo.count()); i++) { const more = page.getByText(/Show \d+ more notification/); if (await more.count()) await more.first().click().catch(() => {}); await page.waitForTimeout(150) }
+      await undo.click()
+      for (let i = 0; i < 60 && !(JSON.parse(fs.readFileSync(state, 'utf8')).items[E.id]); i++) await page.waitForTimeout(100)
+      const st = await readState(); assert.equal(st.items[E.id].status, 'waiting'); assert.equal(st.items[E.id].note, 'Legal review')
+    })
+
+    await step('19 another profile\u2019s chat: Focus > is offered, choosing sends nothing and says so', async () => {
+      const board = await page.evaluate(() => { const h = window.__HERMES_PLUGIN_SDK__ && window.__HERMES_PLUGIN_SDK__.host; const g = a => { try { return a.get() } catch (_) { return null } }; return h ? { c: g(h.state.connectionId), p: g(h.state.profile) } : null })
+      assert.ok(board && board.c && board.p, 'the board scope is known: ' + JSON.stringify(board))
+      await page.evaluate(([id, owner]) => { const r = document.querySelector(`[data-hf-sid="${id}"]`).closest('[data-hermes-context-menu-trigger]'); r.parentElement.setAttribute('data-gateway-group', JSON.stringify(owner)) }, [E.id, [board.c, 'another-profile']])
+      const before = hooks.calls.length, stBefore = JSON.stringify(await readState())
+      await openSessionMenu(E.id); await focusItem().hover(); await panel().waitFor()
+      assert.equal(await panel().evaluate(p => p.querySelectorAll('[aria-checked=true],[data-hf-choice=remove]').length), 0, 'no state is read from this board for a chat that is not its own')
+      await panel().locator('[data-hf-choice=snoozed]').click()
+      await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      await page.getByText('That chat belongs to another profile. Open its profile to add it.').first().waitFor({ timeout: 5000 })
+      await page.waitForTimeout(500)
+      assert.equal(await page.getByRole('dialog', { name: 'Snooze' }).count(), 0, 'no prompt opened')
+      assert.deepEqual(hooks.calls.slice(before), [], 'not one request of this plugin\u2019s API was made')
+      assert.equal(JSON.stringify(await readState()), stBefore, 'the state file is untouched')
+      await page.evaluate(id => document.querySelector(`[data-hf-sid="${id}"]`).closest('[data-hermes-context-menu-trigger]').parentElement.removeAttribute('data-gateway-group'), E.id)
+      await S('24-session-menu-other-profile')
+    })
+
+    await step('20 session menu by keyboard: the arrows reach Focus after Appearance, ArrowRight opens, ArrowLeft and Escape close only the submenu, Enter chooses', async () => {
+      const active = () => page.evaluate(() => { const a = document.activeElement; return a ? (a.getAttribute('data-hf-choice') || (a.textContent || '').trim()) : null })
+      await openSessionMenu(E.id)
+      for (let i = 0; i < 20 && (await active()) !== 'Appearance'; i++) await page.keyboard.press('ArrowDown')
+      assert.equal(await active(), 'Appearance')
+      await page.keyboard.press('ArrowDown'); assert.equal(await active(), 'Focus', 'down from Appearance')
+      await page.keyboard.press('ArrowDown'); assert.equal(await active(), 'Copy ID', 'down from Focus')
+      await page.keyboard.press('ArrowUp'); assert.equal(await active(), 'Focus', 'up from Copy ID')
+      await page.keyboard.press('ArrowRight'); await panel().waitFor({ timeout: 3000 }); assert.equal(await active(), 'now', 'ArrowRight opens and focuses the first state')
+      await page.keyboard.press('ArrowDown'); assert.equal(await active(), 'waiting'); await page.keyboard.press('ArrowLeft')
+      assert.equal(await panel().count(), 0, 'ArrowLeft closes the submenu'); assert.equal(await active(), 'Focus'); assert.equal(await menuLoc().count(), 1)
+      await page.keyboard.press('Enter'); await panel().waitFor({ timeout: 3000 }); await page.keyboard.press('Escape'); await page.waitForTimeout(250)
+      assert.equal(await panel().count(), 0, 'Escape closes the submenu'); assert.equal(await menuLoc().count(), 1, 'and only the submenu'); assert.equal(await active(), 'Focus')
+      await page.keyboard.press('ArrowRight'); await panel().waitFor(); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); assert.equal(await active(), 'snoozed')
+      await page.keyboard.press('Enter')
+      await page.getByRole('dialog', { name: 'Snooze' }).waitFor({ timeout: 6000 }); await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      await page.keyboard.press('Escape'); await page.getByRole('dialog', { name: 'Snooze' }).waitFor({ state: 'detached', timeout: 3000 })
+      const st = await readState(); assert.equal(st.items[E.id].status, 'waiting', 'cancelling the prompt changed nothing')
+    })
+
+    await step('21 Now from the session menu adds a chat that is not in Focus directly (no prompt), once', async () => {
+      await openSessionMenu(E.id); await focusItem().hover(); await panel().waitFor()
+      await panel().locator('[data-hf-choice=remove]').click(); await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      for (let i = 0; i < 60 && (JSON.parse(fs.readFileSync(state, 'utf8')).items[E.id]); i++) await page.waitForTimeout(100)
+      assert.equal(Object.keys((await readState()).items).includes(E.id), false, 'removed, so it is not in Focus now')
+      const before = hooks.calls.length
+      await openSessionMenu(E.id); await focusItem().hover(); await panel().waitFor()
+      assert.equal(await panel().evaluate(p => p.querySelectorAll('[aria-checked=true],[data-hf-choice=remove]').length), 0)
+      await panel().locator('[data-hf-choice=now]').click(); await menuLoc().waitFor({ state: 'detached', timeout: 4000 })
+      for (let i = 0; i < 60 && !((JSON.parse(fs.readFileSync(state, 'utf8')).items[E.id] || {}).status === 'now'); i++) await page.waitForTimeout(100)
+      assert.equal((await readState()).items[E.id].status, 'now')
+      assert.equal(await page.locator('.hf-pop input').count(), 0, 'Now asks nothing')
+      const posts = hooks.calls.slice(before).filter(c => /^POST \/desktop\/items(\?|$)/.test(c)); assert.equal(posts.length, 1, JSON.stringify(hooks.calls.slice(before)))
+      await (await L.focusTab(page)).click(); await inSec('now', E.id).waitFor({ timeout: 6000 })
+      await page.getByRole('tab', { name: /^sessions$/i }).first().click(); await page.waitForTimeout(300)
     })
   } catch (e) { fatalSeen = e.message; console.log('FATAL', e.message); await S('fatal').catch(() => {}) }
 

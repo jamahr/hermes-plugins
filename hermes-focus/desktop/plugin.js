@@ -3,7 +3,7 @@
 // from the approved prototype, inside one React component; popovers, menus, toasts and the drag ghost live on
 // <body> so the pane can never clip them. Server half: ../dashboard/plugin_api.py.
 import * as SDK from '@hermes/plugin-sdk'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useRef, useSyncExternalStore } from 'react'
 import { jsx } from 'react/jsx-runtime'
 
 const { host, PANES_AREA, PALETTE_AREA, SESSION_ROW_AREAS, useGatewayActivationEpoch, useValue } = SDK
@@ -174,6 +174,10 @@ body.hf-dragging,body.hf-dragging *{cursor:grabbing!important}
 .hf-touchy .hf-sech{height:44px}
 .hf-touchy .hf-icon{width:44px;height:44px}
 @media (prefers-reduced-motion:reduce){.hf-card.pulse,.hf-skel,.hf-toast{animation:none}.hf-car{transition:none}}
+/* Focus > in the Desktop's session menu: the panel sits inside the host's own menu element, which clips overflow while closed */
+[data-hf-rm]{position:relative}
+[data-hf-rm][data-hf-rm-open]{overflow:visible!important}
+[data-hf-sub] .hf-rm-check{margin-left:auto;color:var(--ui-text-primary)!important}
 `
 
 // ============================================================================ helpers
@@ -198,7 +202,8 @@ const P = {
   pencil: '<path d="M3 13l.6-3L10.8 2.8a1.4 1.4 0 0 1 2 2L5.6 12z"/>',
   move: '<path d="M2 8h11M9 4l4 4-4 4"/>',
   refresh: '<path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/>',
-  focus: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor"/>'
+  focus: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor"/>',
+  remove: '<path d="M4 4l8 8M12 4l-8 8"/>'
 }
 const ic = (n, cls) => n === 'grip'
   ? `<svg class="${cls || ''}" viewBox="0 0 8 12" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg>`
@@ -428,6 +433,7 @@ class Focus {
     this._mv = e => this.onMove(e); this._up = e => this.onUp(e); this._cn = e => this.onCancelPtr(e)
     this.seenReturned = null
     this.touchy = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    this.rm = new RowMenu(this)
     this.mkLayer()
   }
   // ---------------------------------------------------------------- scope fence
@@ -444,6 +450,7 @@ class Focus {
     this.q = Promise.resolve(); this.writes = 0; this.settleCycle(); this.cycleCalls = 0
     this.flashIds = null; this.peek = null; this.ghost = null; this.lastSess = null; this.summ = null; this.today = null; this.sessionsOk = true
     this.endPd(); this.closeAll(true); this.clearToast(); this.focusedId = focusedNow()
+    if (this.rm) this.rm.restart() // the Focus > item injected into the Desktop's session menu belongs to the old scope
     this.emit(); this.render()
     if (had) this.say('Focus switched profile; nothing was changed.')
     if (this.visible) this.refresh()
@@ -459,7 +466,7 @@ class Focus {
   say(msg) { this.live.textContent = ''; setTimeout(() => { this.live.textContent = msg }, 30) }
   destroy() {
     this.dead = true; this.gen++; this.q = Promise.resolve(); this.writes = 0; this.pending = null; this.settleCycle()
-    this.closeAll(true); if (this.live) this.live.remove(); this.clearToast(); this.endPd(); this.subs.clear()
+    this.closeAll(true); if (this.live) this.live.remove(); this.clearToast(); this.endPd(); this.subs.clear(); if (this.rm) this.rm.stop()
   }
   // ---------------------------------------------------------------- store (for the sessionRow glyph)
   subscribe(fn) { this.subs.add(fn); return () => this.subs.delete(fn) }
@@ -1212,6 +1219,34 @@ class Focus {
     const W = window.innerWidth
     this.openMenu(it.id, { left: W / 2 - 100, right: W / 2 + 100, top: 80, bottom: 80, width: 200, height: 0 }, null, 'move')
   }
+  // ---------------------------------------------------------------- the Desktop's session menu (see RowMenu below)
+  // Acts for a chat chosen in the Desktop's session menu. ``adm`` is the admission taken when the user chose (the scope generation and
+  // the row's durable id; RowMenu has already checked that the row's owner is this board's), so nothing here runs once the scope has moved.
+  // The prompt and add paths are the same ones the palette commands use; the chat is not anchored to any card on the board.
+  async actOnRow(adm, choice, o) {
+    const act = adm.act, id = adm.id
+    if (!this.alive(act)) return
+    try {
+      if (this.status !== 'ready') await this.refresh()
+      if (!this.alive(act)) return
+      const it = this.byId(id), anchor = o && o.rect ? o.rect : null
+      if (choice === 'remove') { if (!it) { this.toast('This chat is not in Focus.'); return } this.markDone(it.id); return }
+      if (it) {
+        if (!it.exists) { this.toast('That chat no longer exists. Remove it from Focus?', [{ label: 'Remove', fn: () => this.markDone(it.id) }]); return }
+        if (it.status === choice) {
+          if (choice === 'now') { this.toast(`Already in Now \u00b7 ${this.short(it.title)}`); return }
+          this.openPrompt(it.id, choice, 'edit', { gen: act, anchor }); return
+        }
+        if (choice === 'now') { this.moveNow(it.id); return }
+        this.openPrompt(it.id, choice, 'move', { gen: act, anchor }); return
+      }
+      const r = await this.call(act, '/desktop/sessions?limit=200'); const row = (r.sessions || []).find(s => s.id === id)
+      const sess = row ? { id, title: row.title, last_activity: row.last_activity, source: row.source, exists: true } : { id, title: (o && o.title) || 'This chat', last_activity: Date.now(), exists: true }
+      if (!this.alive(act)) return
+      this.lastSess = sess
+      if (choice === 'now') this.addNow(sess, act); else this.openPrompt(id, choice, 'add', { sess, anchor, gen: act })
+    } catch (e) { if (!isStale(e)) this.toast('Couldn\u2019t add that chat: ' + parseErr(e).detail) }
+  }
   // ---------------------------------------------------------------- drag (pointer events only)
   onDown(e) {
     if (!this.evOk()) return
@@ -1333,6 +1368,241 @@ class Focus {
   }
 }
 
+// ============================================================================ "Focus ›" in the Desktop's session menu
+// The Desktop's session menu (right-click on a Sessions row, and the row's ⋯ button) is built in core with no plugin seam, so this
+// is the one place the plugin reaches into the host's DOM: it watches for that Radix menu opening and adds one submenu item.
+// It fails closed (nothing is added) when anything it relies on is missing or ambiguous, and it never throws into the host.
+// What it relies on, all of it checked on every opening:
+//   * the menu is a role=menu in the body's portal (or the browser-hosted Desktop's portal host under <body>) whose aria-label is the host's own "Session actions" string (read from the row's ⋯ button);
+//   * the row it was opened on carries the plugin's hidden marker (data-hf-sid, rendered through the sessionRow.trailing slot, which
+//     hands the plugin the row's durable session id), and exactly one such row is open;
+//   * the menu has a submenu item ("Appearance") and a plain item to copy the look from.
+// The submenu panel lives inside the host's menu element, so Radix treats clicks and focus in it as inside its own menu.
+const RM_CHOICES = [['now', 'Now'], ['waiting', 'Waiting\u2026'], ['snoozed', 'Snoozed\u2026'], ['backlog', 'Backlog\u2026']]
+// the board's own scope, or null when it is not fully known (an unknown scope never admits anything)
+const boardScope = () => {
+  const c = atomGet(host.state && host.state.connectionId), p = atomGet(host.state && host.state.profile)
+  return typeof c === 'string' && c.trim() && typeof p === 'string' && p.trim() ? { connectionId: c.trim(), profile: p.trim().toLowerCase() } : null
+}
+const plain = o => ({ left: o.left, right: o.right, top: o.top, bottom: o.bottom, width: o.width, height: o.height })
+class RowMenu {
+  constructor(en) { this.en = en; this.mo = null; this.cur = null; this.keyFn = e => this.onKey(e) }
+  start() {
+    if (this.mo || typeof MutationObserver !== 'function' || !document.body) return
+    this.mo = new MutationObserver(recs => this.onMut(recs)); this.mo.observe(document.body, { childList: true })
+    // the browser-hosted Desktop portals every Radix menu into a persistent host div under <body> instead of <body> itself
+    document.querySelectorAll('body > [data-browser-portal-host]').forEach(h => this.mo.observe(h, { childList: true }))
+  }
+  stop() { if (this.mo) { this.mo.disconnect(); this.mo = null } this.teardown() }
+  restart() { this.stop(); if (!this.en.dead) this.start() } // a scope change: everything injected in the old scope goes, and the watch starts over
+  onMut(recs) {
+    try {
+      for (const r of recs) {
+        r.removedNodes.forEach(n => { if (this.cur && n.nodeType === 1 && (n === this.cur.menu || n.contains(this.cur.menu))) this.teardown() })
+        r.addedNodes.forEach(n => { if (n.nodeType !== 1) return; if (n.hasAttribute('data-browser-portal-host') && this.mo) this.mo.observe(n, { childList: true }); this.consider(n, 0) })
+      }
+    } catch (_) { this.teardown() }
+  }
+  menuLabel() { const k = document.querySelector('[data-session-actions]'), l = k && k.getAttribute('aria-label'); return l && l.trim() ? l.trim() : 'Session actions' }
+  eligible() {
+    const en = this.en
+    if (en.dead || !SUPPORTED) return false
+    en.syncScope() // the engine's own view of the scope must be the live one before its status is believed
+    if (en.status !== 'ready') return false
+    const d = atomGet(host.pluginDecisions); if (d && typeof d === 'object' && d[ID] === false) return false // the plugin switched off in Settings
+    return !!boardScope() && epochNow() >= 0
+  }
+  consider(node, tries) {
+    try {
+      if (this.cur) { if (this.cur.menu.isConnected) return; this.teardown() }
+      const menu = node.matches('[role=menu]') ? node : node.querySelector('[role=menu]')
+      if (!menu) { if (tries < 3 && node.hasAttribute('data-radix-popper-content-wrapper')) requestAnimationFrame(() => { if (node.isConnected) this.consider(node, tries + 1) }); return }
+      if (menu.hasAttribute('data-hf-rm') || menu.getAttribute('aria-label') !== this.menuLabel() || !this.eligible()) return
+      const row = this.openerRow(); if (!row) return
+      const ids = new Set(Array.from(row.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))); if (ids.size !== 1) return
+      const id = Array.from(ids)[0]; if (!id) return
+      const own = this.ownerOf(row, id); if (own.kind === 'unknown') return
+      this.inject(menu, row, id, own)
+    } catch (_) { this.teardown() }
+  }
+  // The row the open menu belongs to: the one open context-menu trigger (or ⋯ button) that carries the plugin's marker. Tab-strip
+  // and other menus have no marker, so they are never touched.
+  openerRow() {
+    const c = new Set(), one = t => !!t && new Set(Array.from(t.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))).size === 1 // a row, not a zone that holds many rows
+    document.querySelectorAll('[data-hermes-context-menu-trigger][data-state="open"]').forEach(t => { if (one(t)) c.add(t) })
+    document.querySelectorAll('[data-session-actions][data-state="open"]').forEach(b => { const t = b.closest('[data-hermes-context-menu-trigger]'); if (one(t)) c.add(t) })
+    return c.size === 1 ? Array.from(c)[0] : null
+  }
+  // Who owns the chat on this row, judged against the board the pane is on: ok | foreign | unknown (unknown adds nothing).
+  // An owner-grouped sidebar names each row's exact (connection, profile) on its group; a flat list is the active scope's own chats,
+  // and when the row is the focused chat the SDK's published owner of it must agree as well.
+  ownerOf(row, id) {
+    const board = boardScope(); if (!board) return { kind: 'unknown' }
+    const g = row.closest('[data-gateway-group]')
+    if (g) {
+      let a = null; try { a = JSON.parse(g.getAttribute('data-gateway-group')) } catch (_) { return { kind: 'unknown' } }
+      if (!Array.isArray(a) || a.length !== 2 || typeof a[0] !== 'string' || typeof a[1] !== 'string') return { kind: 'unknown' }
+      const cid = a[0].trim(), pr = a[1].trim().toLowerCase()
+      if (!cid || !pr || /^messaging:/.test(cid) || pr[0] === '[') return { kind: 'unknown' }
+      return { kind: sameOwner({ connectionId: cid, profile: pr }, board) ? 'ok' : 'foreign' }
+    }
+    if (document.querySelector('[data-gateway-group],[data-gateway-section]')) return { kind: 'unknown' } // grouped sidebar, but this row is outside any owner group
+    const fid = focusedNow()
+    if (fid) { const it = this.en.byId(id); if (fid === id || !!(it && it.lineage && it.lineage.includes(fid))) return { kind: sameOwner(focusedOwnerNow(), board) ? 'ok' : 'foreign' } }
+    return { kind: 'ok' }
+  }
+  inject(menu, row, id, own) {
+    const kids = Array.from(menu.children)
+    const after = kids.find(c => c.getAttribute('role') === 'menuitem' && c.getAttribute('aria-haspopup') === 'menu')
+    const tpl = kids.find(c => c.getAttribute('role') === 'menuitem' && !c.hasAttribute('aria-haspopup') && !c.hasAttribute('data-disabled') && c.getAttribute('data-variant') !== 'destructive' && c.querySelector('span') && c.querySelector('i'))
+    const sep = kids.find(c => c.getAttribute('role') === 'separator')
+    if (!after || !tpl) return
+    const trig = after.cloneNode(true)
+    const spans = trig.querySelectorAll(':scope > span'), icons = trig.querySelectorAll(':scope > i')
+    if (spans.length !== 1 || icons.length < 2) return // the host changed its submenu item: add nothing
+    const t = document.createElement('template'); t.innerHTML = ic('focus'); icons[0].replaceWith(t.content.firstChild)
+    spans[0].textContent = 'Focus'
+    ;['id', 'data-radix-collection-item', 'data-highlighted', 'aria-disabled', 'data-disabled'].forEach(a => trig.removeAttribute(a))
+    trig.setAttribute('aria-expanded', 'false'); trig.setAttribute('data-state', 'closed'); trig.setAttribute('data-hf-rm-trigger', ''); trig.setAttribute('tabindex', '-1')
+    const titleEl = row.querySelector('[data-slot=row-button]')
+    const cur = this.cur = { menu, row, id, own, trig, tpl, sep: sep || null, panel: null, open: false, scope: scopeNow(), title: titleEl ? titleEl.textContent.trim().slice(0, 120) : '', tOpen: null, tClose: null, noRefocus: false }
+    menu.setAttribute('data-hf-rm', ''); after.after(trig)
+    menu.addEventListener('focusScope.autoFocusOnUnmount', e => { if (cur.noRefocus) e.preventDefault() }) // a prompt that opens next keeps the focus (Radix would hand it back to the row)
+    trig.addEventListener('pointerenter', e => { if (e.pointerType && e.pointerType !== 'mouse') return; clearTimeout(cur.tClose); trig.focus({ preventScroll: true }); clearTimeout(cur.tOpen); cur.tOpen = setTimeout(() => this.openPanel(cur, false), 100) })
+    trig.addEventListener('pointerleave', () => clearTimeout(cur.tOpen))
+    trig.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); if (cur.open) this.closePanel(cur, true); else this.openPanel(cur, false) })
+    menu.addEventListener('pointerover', e => { // moving to any other item of the menu folds the panel away; moving into it keeps it
+      const m = e.target.closest && e.target.closest('[role=menuitem],[role=menuitemradio]'); if (!m) return
+      if (m === trig || (cur.panel && cur.panel.contains(m))) { clearTimeout(cur.tClose); return }
+      clearTimeout(cur.tOpen); if (cur.open) { clearTimeout(cur.tClose); cur.tClose = setTimeout(() => this.closePanel(cur, false), 140) }
+    })
+    window.addEventListener('keydown', this.keyFn, true) // window, capture: ahead of Radix's own Escape and arrow handling
+  }
+  teardown() {
+    const c = this.cur; this.cur = null; if (!c) return
+    clearTimeout(c.tOpen); clearTimeout(c.tClose); window.removeEventListener('keydown', this.keyFn, true)
+    try { if (c.panel) c.panel.remove(); c.trig.remove(); c.menu.removeAttribute('data-hf-rm'); c.menu.removeAttribute('data-hf-rm-open') } catch (_) { /* gone with the menu */ }
+  }
+  // ---------------------------------------------------------------- the panel
+  panelItems(cur) {
+    const own = cur.own, en = this.en, it = own.kind === 'ok' ? en.byId(cur.id) : null, tpl = cur.tpl
+    const mk = (key, label, glyph, checked) => {
+      const el = tpl.cloneNode(false)
+      ;['id', 'data-radix-collection-item', 'data-highlighted', 'aria-disabled', 'data-disabled'].forEach(a => el.removeAttribute(a))
+      el.setAttribute('role', key === 'remove' ? 'menuitem' : 'menuitemradio'); if (key !== 'remove') el.setAttribute('aria-checked', String(!!checked))
+      el.setAttribute('tabindex', '-1'); el.setAttribute('data-hf-choice', key)
+      el.innerHTML = ic(glyph) + '<span>' + esc(label) + '</span>' + (checked ? ic('check', 'hf-rm-check') : '')
+      return el
+    }
+    const L = RM_CHOICES.map(([k, label]) => mk(k, label, k, !!it && it.status === k))
+    if (it) { if (cur.sep) L.push(cur.sep.cloneNode(true)); L.push(mk('remove', 'Remove from Focus', 'remove', false)) }
+    return L
+  }
+  items(cur) { return cur.panel ? Array.from(cur.panel.querySelectorAll('[data-hf-choice]')) : [] }
+  openPanel(cur, focusFirst) {
+    if (this.cur !== cur || !cur.menu.isConnected) return
+    if (cur.open) { if (focusFirst) { const f = this.items(cur)[0]; if (f) f.focus({ preventScroll: true }) } return }
+    const { menu, trig } = cur
+    const p = document.createElement('div')
+    p.className = menu.className // the host menu's own surface (border, blur, radius, animation), so light and dark both match
+    p.setAttribute('role', 'menu'); p.setAttribute('aria-label', 'Focus'); p.setAttribute('aria-orientation', 'vertical'); p.setAttribute('data-state', 'open'); p.setAttribute('data-side', 'right'); p.setAttribute('data-orientation', 'vertical'); p.setAttribute('data-hf-sub', ''); p.tabIndex = -1
+    this.panelItems(cur).forEach(x => p.appendChild(x))
+    p.style.cssText = 'position:absolute;left:100%;margin-left:-2px;visibility:hidden;outline:none'
+    menu.setAttribute('data-hf-rm-open', ''); menu.appendChild(p); cur.panel = p; cur.open = true
+    trig.setAttribute('aria-expanded', 'true'); trig.setAttribute('data-state', 'open'); trig.setAttribute('aria-controls', (p.id = 'hf-rm-sub'))
+    p.style.top = (trig.offsetTop - 5) + 'px'
+    const mr = menu.getBoundingClientRect(); let pr = p.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight
+    if (mr.right + pr.width > W - 8 && mr.left - pr.width >= 8) { p.style.left = 'auto'; p.style.right = '100%'; p.style.marginLeft = '0'; p.style.marginRight = '-2px'; p.setAttribute('data-side', 'left') }
+    pr = p.getBoundingClientRect()
+    if (pr.bottom > H - 8) p.style.top = (parseFloat(p.style.top) - Math.min(pr.bottom - (H - 8), Math.max(0, pr.top - 8))) + 'px'
+    p.style.visibility = ''
+    p.addEventListener('click', e => { const el = e.target.closest('[data-hf-choice]'); if (!el) return; e.stopPropagation(); e.preventDefault(); this.pick(cur, el.getAttribute('data-hf-choice')) })
+    p.addEventListener('pointermove', e => { const el = e.target.closest('[data-hf-choice]'); if (el && document.activeElement !== el) el.focus({ preventScroll: true }) })
+    p.addEventListener('pointerleave', () => { if (this.items(cur).includes(document.activeElement)) p.focus({ preventScroll: true }) })
+    if (focusFirst) { const f = this.items(cur)[0]; if (f) f.focus({ preventScroll: true }) }
+  }
+  closePanel(cur, focusTrig) {
+    if (!cur.open) return
+    cur.open = false; clearTimeout(cur.tClose)
+    try {
+      if (cur.panel) { cur.panel.remove(); cur.panel = null }
+      cur.menu.removeAttribute('data-hf-rm-open'); cur.trig.setAttribute('aria-expanded', 'false'); cur.trig.setAttribute('data-state', 'closed'); cur.trig.removeAttribute('aria-controls')
+      if (focusTrig) cur.trig.focus({ preventScroll: true })
+    } catch (_) { /* gone with the menu */ }
+  }
+  // ---------------------------------------------------------------- keyboard (Radix cannot see items it did not render, so the arrows around ours are handled here)
+  onKey(e) {
+    const cur = this.cur
+    try {
+      if (!cur || !cur.menu.isConnected) return
+      const a = document.activeElement, k = e.key, eat = () => { e.preventDefault(); e.stopPropagation() }
+      const inPanel = !!cur.panel && cur.panel.contains(a), onTrig = a === cur.trig
+      const reg = from => { // the host's own focusable items, in menu order, not counting ours
+        const L = Array.from(cur.menu.children).filter(c => c.getAttribute('role') === 'menuitem' && c !== cur.trig && c.hasAttribute('data-radix-collection-item') && !c.hasAttribute('data-disabled'))
+        return from === 'first' ? L[0] : from === 'last' ? L[L.length - 1] : L
+      }
+      if (inPanel) {
+        const L = this.items(cur), i = L.indexOf(a)
+        if (k === 'ArrowDown' || k === 'ArrowUp') { eat(); if (L.length) L[(i + (k === 'ArrowDown' ? 1 : -1) + L.length) % L.length].focus({ preventScroll: true }) }
+        else if (k === 'Home' || k === 'End') { eat(); const f = k === 'Home' ? L[0] : L[L.length - 1]; if (f) f.focus({ preventScroll: true }) }
+        else if (k === 'ArrowLeft' || k === 'Escape') { eat(); this.closePanel(cur, true) }
+        else if ((k === 'Enter' || k === ' ') && i >= 0) { eat(); this.pick(cur, L[i].getAttribute('data-hf-choice')) }
+        else if (k === 'ArrowRight' || k === 'Tab' || (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey)) eat()
+        return
+      }
+      if (onTrig) {
+        if (k === 'ArrowRight' || k === 'Enter' || k === ' ') { eat(); this.openPanel(cur, true) }
+        else if (k === 'Escape' && cur.open) { eat(); this.closePanel(cur, true) }
+        else if (k === 'ArrowDown' || k === 'ArrowUp') {
+          eat(); this.closePanel(cur, false)
+          const all = reg(), at = Array.from(cur.menu.children), me = at.indexOf(cur.trig)
+          const pick = k === 'ArrowDown' ? at.slice(me + 1).find(c => all.includes(c)) || all[0] : at.slice(0, me).reverse().find(c => all.includes(c)) || all[all.length - 1]
+          if (pick) pick.focus({ preventScroll: true })
+        } else if (k === 'Home' || k === 'End') { eat(); this.closePanel(cur, false); const f = reg(k === 'Home' ? 'first' : 'last'); if (f) f.focus({ preventScroll: true }) }
+        else if (k === 'Tab' || (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey)) eat()
+        return
+      }
+      // focus is on a host item right next to ours: step onto it from either side
+      if (k === 'ArrowDown' && a === cur.trig.previousElementSibling) { eat(); cur.trig.focus({ preventScroll: true }) }
+      else if (k === 'ArrowUp' && a === cur.trig.nextElementSibling) { eat(); cur.trig.focus({ preventScroll: true }) }
+    } catch (_) { this.teardown() }
+  }
+  // ---------------------------------------------------------------- choosing
+  // The admission happens HERE, when the user chooses: the scope generation is captured now, and the row is read again from the page
+  // (it must still be the same chat, owned by the board's own connection and profile) before anything is asked of the server.
+  admit(cur) {
+    const en = this.en
+    if (en.dead || cur.scope !== scopeNow() || !cur.row.isConnected) return { stale: true }
+    const ids = new Set(Array.from(cur.row.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid')))
+    if (ids.size !== 1 || !ids.has(cur.id)) return { stale: true }
+    const own = this.ownerOf(cur.row, cur.id)
+    if (own.kind === 'unknown') return { stale: true }
+    const act = en.act()
+    return own.kind === 'foreign' ? { foreign: true, act } : { act, id: cur.id }
+  }
+  async pick(cur, choice) {
+    if (this.cur !== cur) return
+    const en = this.en
+    try {
+      const adm = this.admit(cur), rect = plain(cur.row.getBoundingClientRect()), title = cur.title
+      this.closePanel(cur, false)
+      cur.noRefocus = !adm.stale && !adm.foreign && (choice === 'waiting' || choice === 'snoozed' || choice === 'backlog')
+      await this.closeHost(cur)
+      if (en.dead) return
+      if (adm.stale) { en.toast('Focus switched profile; nothing was changed.'); return }
+      if (adm.foreign) { en.toast(FOREIGN_CHAT); return }
+      await en.actOnRow(adm, choice, { rect, title })
+    } catch (_) { /* never into the host */ }
+  }
+  // Closes the whole host menu the way the user would (Escape), and waits until Radix has taken it out of the page.
+  async closeHost(cur) {
+    for (let n = 0; n < 3 && cur.menu.isConnected; n++) {
+      try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })) } catch (_) { /* no keyboard events */ }
+      const t0 = Date.now(); while (cur.menu.isConnected && Date.now() - t0 < 500) await new Promise(r => setTimeout(r, 25))
+    }
+  }
+}
+
 // ============================================================================ React glue
 function FocusPane() {
   if (!SUPPORTED) return jsx('div', { className: 'hf-root', 'data-hermes-focus': '', 'data-incompatible': '' }, jsx('div', { className: 'hf-fail', role: 'alert' }, jsx('b', null, 'Needs a newer Hermes Desktop'), jsx('p', null, 'Focus keeps each profile and connection apart using an SDK feature this Desktop does not have yet (useGatewayActivationEpoch). Update Hermes Desktop to use Focus.')))
@@ -1347,13 +1617,16 @@ function FocusPane() {
   return jsx('div', { ref, className: 'hf-root', 'data-hermes-focus': '' })
 }
 const noSub = () => () => {}, zero = () => 0
+// Every row carries a hidden marker with its durable session id: it is how the session-menu item (RowMenu) learns which row a menu was
+// opened on, through the supported row slot instead of guessing from the row's text. It takes no space (display:none).
 function RowGlyph({ sessionId }) {
   const en = engine
   useSyncExternalStore(en ? en.subscribe.bind(en) : noSub, en ? en.getVersion : zero)
-  const it = en ? en.byId(sessionId) : null; if (!it) return null
+  const marker = jsx('span', { key: 'm', hidden: true, 'aria-hidden': 'true', 'data-hf-sid': sessionId })
+  const it = en ? en.byId(sessionId) : null; if (!it) return marker
   const why = it.status === 'waiting' ? 'Waiting on ' + it.note : it.status === 'snoozed' ? 'until ' + fmtW(it.until, Date.now()) : it.status === 'backlog' ? (it.note || 'review ' + fmtDay(it.review_day, en.todayStr())) : ''
   const label = 'In Focus \u00b7 ' + LABEL[it.status] + (why ? (it.status === 'waiting' ? '' : ' \u00b7 ') + (it.status === 'waiting' ? ' \u00b7 ' : '') + why : '')
-  return jsx('span', { className: 'hf-glyph', title: label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), 'aria-label': label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), role: 'img', dangerouslySetInnerHTML: { __html: ic('focus') } })
+  return jsx(Fragment, { children: [marker, jsx('span', { key: 'g', className: 'hf-glyph', title: label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), 'aria-label': label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), role: 'img', dangerouslySetInnerHTML: { __html: ic('focus') } })] })
 }
 
 export default {
@@ -1390,6 +1663,7 @@ export default {
     add(window, 'focus', () => { if (mine.visible) mine.refresh() })
     ctx.setInterval(() => { mine.syncScope(); if (mine.visible && document.visibilityState !== 'hidden') mine.refresh() }, 30000)
     ctx.onDispose(() => { un.forEach(f => { try { f() } catch (_) { /* gone */ } }); mine.destroy(); style.remove(); if (engine === mine) engine = null })
+    mine.rm.start()
     mine.refresh()
   }
 }

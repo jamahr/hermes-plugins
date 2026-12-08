@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 PLUGIN_ID = "hermes-focus"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 STATUSES = ("now", "waiting", "snoozed", "backlog")
 DAY = 86_400_000
 NOTE_MAX = {"waiting": 90, "backlog": 120}
@@ -245,7 +245,7 @@ def _route_gate(provider: str) -> None:
     any lease is taken or any transcript is read. Only ``api_key`` providers can be attested. An external-process / ACP adapter
     cannot be (its ``base_url`` is a marker such as ``acp://x``, its completions echo the requested model whatever the process
     ran, and Hermes' ACP client sends the prompt even when the model is missing or the selection failed), so it is always
-    refused in 0.1.0, as is every other route type."""
+    refused (as is every other route type)."""
     kind = _route_type(provider)
     if kind == "api_key":
         return

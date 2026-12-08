@@ -11,7 +11,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
 process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
 const L = require('../e2e/lib.cjs')
 const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
-const EXPECTED = 55
+const EXPECTED = 65
 const why = L.whyRendererCannotRun()
 if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
 
@@ -50,7 +50,7 @@ const STUBS = () => {
     PANES_AREA: 'panes', PALETTE_AREA: 'palette', SESSION_ROW_AREAS: { trailing: 'row' },
     gatewayActivationEpoch: () => window.__epoch.v, useGatewayActivationEpoch: () => window.__epoch.v, useValue: a => a.get()
   }
-  window.__react = { useEffect() {}, useRef: () => ({ current: null }), useSyncExternalStore() {} }
+  window.__react = { Fragment: 'FRAGMENT', useEffect() {}, useRef: () => ({ current: null }), useSyncExternalStore() {} }
   window.__jsxrt = { jsx: () => null }
   const api = '/api/plugins/hermes-focus'
   const real = (path, opts) => {
@@ -81,6 +81,45 @@ const STUBS = () => {
   window.__mkItem = (id, extra) => Object.assign({ id, status: 'now', note: null, until: null, review: null, review_day: null, review_due: false, returned_at: null, added_at: 1, moved_at: 1, summary: null,
     op: 'op-' + id, inc: 'inc-' + id, summary_gen: 0, exists: true, title: 'Chat ' + id, last_activity: Date.now() - 60000, source: 'desktop', lineage: [id], msg_count: 2, can_undo: false,
     summary_stale: false, summarizing: false, summary_failed: false, meta_unavailable: false }, extra || {})
+  // The Desktop's session menu, imitated from the real markup (Radix context menu: a body-level popper wrapper holding role=menu with the
+  // row's "Session actions" label; the row is the context-menu trigger, open, and carries the plugin's hidden marker). Closing it works
+  // the way Radix does: Escape on the document, then the focus hand-back event, which the plugin may decline.
+  window.__hostMenu = o => {
+    o = Object.assign({ id: 'sid1', title: 'Chat sid1', group: null, label: 'Session actions', marker: true, kebab: false, rowState: 'open' }, o || {})
+    document.querySelectorAll('.host-row,.host-group,[data-radix-popper-content-wrapper]').forEach(e => e.remove())
+    const host = window.__host = { closed: false, refocus: null }
+    const row = document.createElement('div'); row.className = 'host-row'; row.setAttribute('data-hermes-context-menu-trigger', ''); row.setAttribute('data-state', o.kebab ? 'closed' : o.rowState)
+    row.innerHTML = (o.marker ? `<span hidden aria-hidden="true" data-hf-sid="${o.id}"></span>` : '') + `<button type="button" data-slot="row-button">${o.title}</button><button type="button" data-session-actions aria-label="Session actions" data-state="${o.kebab ? 'open' : 'closed'}"></button>`
+    let holder = row
+    if (o.group) { const g = document.createElement('div'); g.className = 'host-group'; g.setAttribute('data-gateway-group', o.group); g.appendChild(row); holder = g }
+    document.body.appendChild(holder)
+    const wrap = document.createElement('div'); wrap.setAttribute('data-radix-popper-content-wrapper', ''); wrap.style.cssText = 'position:fixed;left:120px;top:60px;z-index:50'
+    const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', o.label); menu.setAttribute('data-radix-menu-content', ''); menu.tabIndex = -1
+    menu.className = 'host-menu z-50 w-max min-w-40 overflow-y-auto'; menu.style.cssText = 'min-width:170px;padding:4px;background:#fff;color:#222;border:1px solid #ccc;border-radius:8px;overflow-x:hidden;overflow-y:auto;max-height:420px;font:12px sans-serif'
+    const item = (label, o2) => {
+      o2 = o2 || {}; const d = document.createElement('div'); d.setAttribute('role', 'menuitem'); d.tabIndex = -1; d.setAttribute('data-radix-collection-item', ''); d.setAttribute('data-slot', o2.sub ? 'context-menu-sub-trigger' : 'context-menu-item')
+      if (!o2.sub) d.setAttribute('data-variant', o2.destructive ? 'destructive' : 'default')
+      if (o2.sub) { d.setAttribute('aria-haspopup', 'menu'); d.setAttribute('aria-expanded', 'false'); d.setAttribute('data-state', 'closed'); d.id = 'radix-' + label.replace(/\W/g, '') }
+      d.className = 'host-item flex items-center gap-2 rounded-md px-2 py-1 text-xs'; d.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 8px;height:24px'
+      d.innerHTML = o2.svg ? `<svg width="14" height="14" viewBox="0 0 24 24"><path d="M7 9h10"/></svg>${label}` : `<i aria-hidden="true" class="codicon"></i><span>${label}</span>` + (o2.sub ? '<i aria-hidden="true" class="codicon chev" style="margin-left:auto"></i>' : '')
+      return d
+    }
+    const sep = () => { const d = document.createElement('div'); d.setAttribute('role', 'separator'); d.style.cssText = 'height:1px;background:#ddd;margin:4px -4px'; return d }
+    ;[item('Open in new tab'), item('New window'), sep(), item('Rename…'), item('Unpin'), item('Mark as unread'), item('Appearance', { sub: true }), item('Copy ID', { svg: true }), sep(), item('Branch'), item('Export'), item('Move to project', { sub: true }), sep(), item('Archive'), item('Delete', { destructive: true })].forEach(x => menu.appendChild(x))
+    wrap.appendChild(menu); document.body.appendChild(wrap)
+    const onKey = e => {
+      if (e.key !== 'Escape' || !menu.isConnected) return
+      setTimeout(() => {
+        if (!menu.isConnected) return
+        wrap.remove(); row.setAttribute('data-state', 'closed'); host.closed = true
+        const ev = new CustomEvent('focusScope.autoFocusOnUnmount', { cancelable: true }); menu.dispatchEvent(ev); host.refocus = !ev.defaultPrevented
+        if (host.refocus) { const b = row.querySelector('[data-slot=row-button]'); if (b) b.focus() } // what Radix does when nobody declines
+        document.removeEventListener('keydown', onKey, true)
+      }, 40)
+    }
+    document.addEventListener('keydown', onKey, true)
+    return menu
+  }
   window.__state = (rev, items, extra) => Object.assign({ rev, now: Date.now(), today: '2026-12-08', tz: 'EST', items, summarizer: { enabled: false, state: 'off', provider: null, model: null, reason: 'summaries are off' }, sessions_ok: true }, extra || {})
 }
 
@@ -94,6 +133,7 @@ async function client(opts = {}) {
   await page.evaluate(STUBS)
   if (opts.hold) await page.evaluate(`window.__hold = ${opts.hold}`)
   if (opts.noHostNotify) await page.evaluate(() => { delete window.__sdk.host.notify })
+  if (opts.descJsx) await page.evaluate(() => { window.__jsxrt.jsx = (t, p) => ({ t, p }) }) // elements as plain descriptors, to read what a slot would render
   if (opts.noEpochHook) await page.evaluate(() => { delete window.__sdk.useGatewayActivationEpoch; delete window.__sdk.gatewayActivationEpoch; window.__jsxrt.jsx = (t, p, ...ch) => ({ t, p, ch }) })
   await page.addScriptTag({ content: pluginScript() })
   await page.evaluate(() => {
@@ -664,7 +704,7 @@ async function step(name, fn) {
       await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x')])) })
       assert.equal(await c.ev(() => document.querySelectorAll('.hf-card[data-id=x]').length), 1)
       await c.ev(() => { window.__epoch.v++ }) // no subscription fires, no poll yet
-      await c.ev(() => document.querySelector('.hf-card[data-id=x]').click())
+      await c.ev(() => { const k = document.querySelector('.hf-card[data-id=x]'); if (k) k.click() }) // a scope watcher that ran in between has already reset the board (seen once in ~30 loaded runs): the card is then simply gone, which is the same outcome
       await sleep(150)
       assert.deepEqual(await c.ev(() => window.__opened), [], 'the stale card was not opened')
       const more = await c.ev(() => { const b = document.querySelector('.hf-card[data-id=x] [data-more]'); if (b) b.click(); return document.querySelectorAll('.hf-menu').length })
@@ -1032,6 +1072,215 @@ async function step(name, fn) {
       assert.equal(await c.ev(() => document.querySelectorAll('.hf-sum').length), 0)
       await sleep(200)
       assert.equal((await c.calls()).filter(x => /summarize/.test(x.path)).length, 0)
+      await c.close()
+    })
+
+    // ============================================================ M: "Focus >" in the Desktop's session menu (RowMenu)
+    // The host menu is imitated from the real Desktop's markup (Radix context menu: body-level popper wrapper, role=menu with the row's
+    // "Session actions" label, the row's context-menu trigger carrying data-state=open and the plugin's hidden data-hf-sid marker).
+    const mOpen = (c, o) => c.ev(o => { window.__hostMenu(o); return true }, o || null)
+    const mTrig = c => c.page.locator('[data-hf-rm-trigger]')
+    const mPanel = c => c.page.locator('[data-hf-sub]')
+    const mReady = async (c, items) => { await c.until(() => window.__t.engine.status === 'ready'); if (items) await c.ev(it => window.__t.engine.applyState(window.__state(2, it)), items) }
+    const mWrites = async c => (await c.calls()).filter(x => x.method !== 'GET')
+
+    await step('M1 Focus > sits right after Appearance, copies its look, and lists Now, Waiting…, Snoozed…, Backlog…', async () => {
+      const c = await mk(); await mReady(c)
+      await mOpen(c); await mTrig(c).waitFor({ timeout: 3000 })
+      const r = await c.ev(() => {
+        const t = document.querySelector('[data-hf-rm-trigger]'), prev = t.previousElementSibling, m = t.parentElement
+        return { prev: prev.textContent, text: t.textContent, haspopup: t.getAttribute('aria-haspopup'), role: t.getAttribute('role'), expanded: t.getAttribute('aria-expanded'), sameClass: t.className === prev.className, collection: t.hasAttribute('data-radix-collection-item'), id: t.id, svg: !!t.querySelector('svg'), chevron: !!t.querySelector(':scope > i:last-child'), marked: m.hasAttribute('data-hf-rm'), count: document.querySelectorAll('[data-hf-rm-trigger]').length, next: t.nextElementSibling.textContent }
+      })
+      assert.deepEqual({ prev: r.prev, text: r.text, haspopup: r.haspopup, role: r.role, expanded: r.expanded, sameClass: r.sameClass, collection: r.collection, id: r.id, svg: r.svg, chevron: r.chevron, marked: r.marked, count: r.count, next: r.next },
+        { prev: 'Appearance', text: 'Focus', haspopup: 'menu', role: 'menuitem', expanded: 'false', sameClass: true, collection: false, id: '', svg: true, chevron: true, marked: true, count: 1, next: 'Copy ID' })
+      await mTrig(c).click(); await mPanel(c).waitFor()
+      const p = await c.ev(() => { const m = document.querySelector('[data-hf-rm]'), p = document.querySelector('[data-hf-sub]'); return { items: Array.from(p.querySelectorAll('[data-hf-choice]')).map(x => x.textContent), roles: Array.from(p.querySelectorAll('[data-hf-choice]')).map(x => x.getAttribute('role') + ':' + x.getAttribute('aria-checked')), sameClass: p.className === m.className, sep: p.querySelectorAll('[role=separator]').length, expanded: document.querySelector('[data-hf-rm-trigger]').getAttribute('aria-expanded'), overflow: getComputedStyle(m).overflow, left: p.getBoundingClientRect().left >= m.getBoundingClientRect().right - 4 } })
+      assert.deepEqual(p.items, ['Now', 'Waiting\u2026', 'Snoozed\u2026', 'Backlog\u2026'])
+      assert.deepEqual(p.roles, ['menuitemradio:false', 'menuitemradio:false', 'menuitemradio:false', 'menuitemradio:false'])
+      assert.equal(p.sameClass, true); assert.equal(p.sep, 0, 'not in Focus: no Remove entry'); assert.equal(p.expanded, 'true'); assert.equal(p.overflow, 'visible', 'the host menu stops clipping while the panel is open'); assert.ok(p.left, 'the panel opens beside the host menu')
+      assert.equal((await mWrites(c)).length, 0, 'looking sends nothing')
+      await c.close()
+    })
+
+    await step('M2 only the session menu of a marked row is touched (other menus, label mismatch, no marker, two open rows, not ready, plugin off)', async () => {
+      const c = await mk(); await mReady(c)
+      const none = () => c.ev(() => document.querySelectorAll('[data-hf-rm-trigger]').length)
+      const wipe = () => c.ev(() => { document.querySelectorAll('.host-extra').forEach(e => e.remove()); window.__t.engine.rm.teardown() })
+      const tryOne = async (o, pre) => { await wipe(); if (pre) await c.ev(pre); await mOpen(c, o); await sleep(120); return none() }
+      assert.equal(await tryOne({ marker: false }), 0, 'the tab strip menu has the same label but no marked row')
+      assert.equal(await tryOne({ label: 'Tab actions' }), 0, 'another menu')
+      assert.equal(await tryOne({ rowState: 'closed' }), 0, 'no open row')
+      assert.equal(await tryOne({}, () => { const r = document.createElement('div'); r.className = 'host-extra'; r.setAttribute('data-hermes-context-menu-trigger', ''); r.setAttribute('data-state', 'open'); r.innerHTML = '<span hidden data-hf-sid="other"></span>'; document.body.appendChild(r) }), 0, 'two open marked rows is ambiguous')
+      assert.equal(await tryOne({ group: '[null,"A"]' }), 0, 'a group whose connection is not named')
+      assert.equal(await tryOne({ group: '[\"local\",\"[x]\"]' }), 0, 'a nested group id')
+      assert.equal(await tryOne({ group: 'not json' }), 0)
+      assert.equal(await tryOne({}, () => { const g = document.createElement('div'); g.className = 'host-extra'; g.setAttribute('data-gateway-group', '["local","A"]'); document.body.appendChild(g) }), 0, 'grouped sidebar but this row sits outside every group')
+      assert.equal(await tryOne({ kebab: true }), 1, 'the row\u2019s own \u22ef menu is the same session menu')
+      await c.ev(() => { window.__t.engine.status = 'loading' })
+      assert.equal(await tryOne({}), 0, 'board not loaded')
+      await c.ev(() => { window.__t.engine.status = 'ready' })
+      await c.ev(() => { window.__sdk.host.pluginDecisions = { get: () => ({ 'hermes-focus': false }) } })
+      assert.equal(await tryOne({}), 0, 'plugin switched off')
+      await c.ev(() => { window.__sdk.host.pluginDecisions = { get: () => ({ 'hermes-focus': true }) } })
+      assert.equal(await tryOne({}), 1, 'plugin on')
+      await c.ev(() => { window.__sdk.host.state.connectionId.set('') })
+      assert.equal(await tryOne({}), 0, 'scope not fully known')
+      await c.ev(() => { window.__sdk.host.state.connectionId.set('local') })
+      await sleep(150)
+      assert.equal((await mWrites(c)).length, 0)
+      await c.close()
+    })
+
+    await step('M3 Waiting…: the host menu closes, the prompt opens and keeps focus, committing adds the chat (one POST, canonical id)', async () => {
+      const c = await mk(); await mReady(c)
+      const [id, id2] = await sessionIds(2); const title = (await api('GET', '/desktop/sessions?limit=2')).body.sessions[0].title
+      await mOpen(c, { id, title: 'row title' }); await mTrig(c).click(); await mPanel(c).waitFor()
+      await c.page.locator('[data-hf-choice=waiting]').click()
+      await c.until(() => !document.querySelector('[data-hf-rm]'), null, 4000)
+      await c.until(() => document.querySelector('.hf-pop[aria-label="Waiting note"]'), null, 4000)
+      const f = await c.ev(() => ({ input: document.activeElement && document.activeElement.matches('.hf-pop input[data-f=note]'), refocus: window.__host.refocus, forTitle: document.querySelector('.hf-pop .for').textContent }))
+      assert.equal(f.input, true, 'the prompt input has focus'); assert.equal(f.refocus, false, 'the host\u2019s focus hand-back was declined')
+      assert.ok(f.forTitle.includes(title), f.forTitle)
+      assert.equal((await mWrites(c)).length, 0, 'nothing is written until the prompt is committed')
+      await c.page.locator('.hf-pop input[data-f=note]').fill('Sam\u2019s numbers'); await c.page.keyboard.press('Enter')
+      await waitState(s => s.items[id] && s.items[id].status === 'waiting' && s.items[id].note === 'Sam\u2019s numbers')
+      const w = await mWrites(c); assert.equal(w.length, 1); assert.equal(w[0].method, 'POST'); assert.equal(w[0].path, '/desktop/items'); assert.equal(w[0].body.id, id); assert.equal(w[0].body.status, 'waiting')
+      assert.ok(await c.ev(id => !!document.querySelector(`.hf-card[data-id="${id}"]`) || !!window.__t.engine.by(id), id))
+      await c.close()
+    })
+
+    await step('M4 Now adds directly (one POST, no prompt) and offers Undo; Snoozed… and Backlog… open their own prompts', async () => {
+      const c = await mk(); await mReady(c)
+      const ids = await sessionIds(3)
+      await mOpen(c, { id: ids[0] }); await mTrig(c).click(); await c.page.locator('[data-hf-choice=now]').click()
+      await waitState(s => s.items[ids[0]] && s.items[ids[0]].status === 'now')
+      let w = await mWrites(c); assert.equal(w.length, 1); assert.deepEqual([w[0].method, w[0].body.id, w[0].body.status], ['POST', ids[0], 'now'])
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0)
+      assert.ok((await c.notes()).some(n => /Added to Now/.test(n.message) && n.action === 'Undo'))
+      for (const [k, label] of [['snoozed', 'Snooze'], ['backlog', 'Backlog context']]) {
+        await c.ev(() => { document.querySelectorAll('.hf-pop').forEach(e => e.remove()); window.__t.engine.cancelPrompt(true) })
+        await mOpen(c, { id: ids[1] }); await mTrig(c).click(); await c.page.locator(`[data-hf-choice=${k}]`).click()
+        await c.until(l => document.querySelector(`.hf-pop[aria-label="${l}"]`), label, 4000)
+        assert.equal((await mWrites(c)).length, 1, k + ': still nothing written before the prompt is committed')
+      }
+      await c.close()
+    })
+
+    await step('M5 a chat already in Focus: its section is checked, Remove from Focus has Undo, a prompt for another section is a move', async () => {
+      const c = await mk(); await mReady(c)
+      const [id, id2] = await sessionIds(2)
+      assert.equal((await api('POST', '/desktop/items', { id, status: 'waiting', note: 'Alex' })).status, 201)
+      await c.ev(() => window.__t.engine.refresh(true)); await c.until(i => window.__t.engine.byId(i), id)
+      await mOpen(c, { id }); await mTrig(c).click(); await mPanel(c).waitFor()
+      const p = await c.ev(() => ({ checks: Array.from(document.querySelectorAll('[data-hf-choice]')).map(x => x.getAttribute('data-hf-choice') + ':' + x.getAttribute('aria-checked')), mark: document.querySelectorAll('[data-hf-sub] .hf-rm-check').length, sep: document.querySelectorAll('[data-hf-sub] [role=separator]').length, last: Array.from(document.querySelectorAll('[data-hf-sub] [data-hf-choice]')).pop().textContent }))
+      assert.deepEqual(p.checks, ['now:false', 'waiting:true', 'snoozed:false', 'backlog:false', 'remove:null']); assert.equal(p.mark, 1); assert.equal(p.sep, 1); assert.equal(p.last, 'Remove from Focus')
+      await c.page.locator('[data-hf-choice=snoozed]').click()
+      await c.until(() => document.querySelector('.hf-pop[aria-label="Snooze"]'), null, 4000)
+      assert.equal(await c.ev(() => window.__t.engine.pop.mode), 'move', 'a chat that is in Focus is moved, not added')
+      await c.ev(() => { window.__t.engine.cancelPrompt(true); document.querySelectorAll('.hf-pop').forEach(e => e.remove()) })
+      await mOpen(c, { id }); await mTrig(c).click(); await c.page.locator('[data-hf-choice=remove]').click()
+      await waitState(s => !s.items[id])
+      const w = (await mWrites(c)).filter(x => x.method === 'DELETE'); assert.equal(w.length, 1); assert.equal(w[0].path, '/desktop/items/' + encodeURIComponent(id))
+      await c.until(() => window.__notes.some(n => /Removed from Focus/.test(n.message) && n.action && n.action.label === 'Undo'), null, 4000)
+      await c.lastNoteAction(); await waitState(s => s.items[id] && s.items[id].status === 'waiting' && s.items[id].note === 'Alex')
+      await c.close()
+    })
+
+    await step('M6 another profile\u2019s chat: Focus > shows, but choosing anything sends nothing and says so (group owner, and the focused chat\u2019s owner)', async () => {
+      const c = await mk(); await mReady(c)
+      const [id] = await sessionIds(1)
+      const before = (await c.calls()).length
+      await mOpen(c, { id, group: JSON.stringify(['local', 'B']) }); await mTrig(c).click(); await c.page.locator('[data-hf-choice=waiting]').click()
+      await c.until(() => !document.querySelector('[data-hf-rm]'), null, 4000); await sleep(200)
+      assert.ok((await c.notes()).some(n => n.message === 'That chat belongs to another profile. Open its profile to add it.'))
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0)
+      assert.equal((await c.calls()).length, before, 'no request of any kind was made')
+      // the same connection under another connection id is foreign too, and the right owner (any letter case) is admitted
+            await mOpen(c, { id, group: JSON.stringify(['remote-1', 'A']) }); await mTrig(c).click(); await c.page.locator('[data-hf-choice=now]').click(); await sleep(500)
+      assert.equal((await mWrites(c)).length, 0, 'same profile name on another connection')
+            await mOpen(c, { id, group: JSON.stringify(['local', 'a']) }); await mTrig(c).waitFor({ timeout: 3000 })
+      assert.equal(await c.ev(() => { const t = document.querySelector('[data-hf-rm-trigger]'); t.click(); return document.querySelectorAll('[data-hf-sub] [role=separator]').length }), 0)
+      // a focused chat owned by someone else, on a flat list: foreign as well
+            await c.setFocus(id, { connectionId: 'local', profile: 'B' })
+      await mOpen(c, { id }); await mTrig(c).click(); await c.page.locator('[data-hf-choice=now]').click(); await sleep(500)
+      assert.equal((await mWrites(c)).length, 0, 'the focused chat belongs to profile B')
+      assert.equal((await c.notes()).filter(n => n.message === 'That chat belongs to another profile. Open its profile to add it.').length, 3, 'said once for each foreign choice')
+      await c.close()
+    })
+
+    await step('M7 the scope changing under an open menu: the item goes, and a choice made after the change sends nothing', async () => {
+      const c = await mk(); await mReady(c)
+      const [id] = await sessionIds(1)
+      await mOpen(c, { id }); await mTrig(c).click(); await mPanel(c).waitFor()
+      await c.switchProfile('B')
+      assert.equal(await c.ev(() => document.querySelectorAll('[data-hf-rm-trigger],[data-hf-sub]').length), 0, 'removed on a profile change')
+      assert.equal(await c.ev(() => document.querySelector('[data-hf-rm]') === null && window.__t.engine.rm.cur === null), true)
+      // an activation change nobody told the engine about: the choice itself notices
+      await c.switchProfile('A'); await c.until(() => window.__t.engine.status === 'ready' || window.__t.engine.status === 'loading')
+      await c.until(() => window.__t.engine.status === 'ready')
+      await mOpen(c, { id }); await mTrig(c).waitFor({ timeout: 3000 })
+      const before = (await c.calls()).length
+      await c.ev(() => { const rm = window.__t.engine.rm, cur = rm.cur; window.__epoch.v++; rm.pick(cur, 'waiting') })
+      await c.until(() => window.__notes.some(n => n.message === 'Focus switched profile; nothing was changed.'), null, 4000)
+      await sleep(200)
+      assert.equal((await c.calls()).slice(before).filter(x => x.method !== 'GET' || /sessions/.test(x.path)).length, 0, 'nothing was sent')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0)
+      await c.close()
+    })
+
+    await step('M8 disposal removes the observer, the key handler and everything injected', async () => {
+      const c = await mk(); await mReady(c)
+      await mOpen(c); await mTrig(c).click(); await mPanel(c).waitFor()
+      await c.ev(() => window.__disposers.forEach(f => f()))
+      assert.equal(await c.ev(() => document.querySelectorAll('[data-hf-rm-trigger],[data-hf-sub],[data-hf-rm]').length), 0)
+      await c.ev(() => { window.__hostMenu() })
+      await sleep(200)
+      assert.equal(await c.ev(() => document.querySelectorAll('[data-hf-rm-trigger]').length), 0, 'a menu opened after disposal is left alone')
+      // the key handler is gone: an arrow on the host's own item is not intercepted
+      const prevented = await c.ev(() => { const a = document.querySelector('[role=menuitem][aria-haspopup]'); a.focus(); const e = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }); a.dispatchEvent(e); return e.defaultPrevented })
+      assert.equal(prevented, false)
+      await c.close()
+    })
+
+    await step('M9 keyboard: ArrowDown from Appearance reaches Focus, ArrowRight opens, arrows move, Escape and ArrowLeft close only the submenu, Enter chooses', async () => {
+      const c = await mk(); await mReady(c)
+      const [id] = await sessionIds(1)
+      await mOpen(c, { id }); await mTrig(c).waitFor({ timeout: 3000 })
+      const act = () => c.ev(() => { const a = document.activeElement; return a ? (a.getAttribute('data-hf-choice') || (a.hasAttribute('data-hf-rm-trigger') ? 'FOCUS' : a.textContent)) : null })
+      await c.ev(() => document.querySelector('[role=menuitem][aria-haspopup]:not([data-hf-rm-trigger])').focus())
+      await c.page.keyboard.press('ArrowDown'); assert.equal(await act(), 'FOCUS', 'down from Appearance')
+      await c.page.keyboard.press('ArrowDown'); assert.equal(await act(), 'Copy ID', 'down from Focus continues to the next host item')
+      await c.page.keyboard.press('ArrowUp'); assert.equal(await act(), 'FOCUS', 'up from Copy ID')
+      await c.page.keyboard.press('ArrowUp'); assert.equal(await act(), 'Appearance', 'up from Focus')
+      await c.page.keyboard.press('ArrowDown'); await c.page.keyboard.press('ArrowRight')
+      await mPanel(c).waitFor(); assert.equal(await act(), 'now', 'ArrowRight opens and focuses the first state')
+      await c.page.keyboard.press('ArrowDown'); assert.equal(await act(), 'waiting')
+      await c.page.keyboard.press('ArrowUp'); await c.page.keyboard.press('ArrowUp'); assert.equal(await act(), 'backlog', 'wraps')
+      await c.page.keyboard.press('Home'); assert.equal(await act(), 'now'); await c.page.keyboard.press('End'); assert.equal(await act(), 'backlog')
+      await c.page.keyboard.press('ArrowLeft'); assert.equal(await mPanel(c).count(), 0); assert.equal(await act(), 'FOCUS')
+      await c.page.keyboard.press('Enter'); await mPanel(c).waitFor(); await c.page.keyboard.press('Escape')
+      assert.equal(await mPanel(c).count(), 0, 'Escape closed the submenu'); assert.equal(await c.ev(() => !!document.querySelector('[data-hf-rm]')), true, 'and only the submenu')
+      assert.equal(await c.ev(() => window.__host.closed), false)
+      await c.page.keyboard.press('Escape'); await c.until(() => !document.querySelector('[data-hf-rm]'), null, 3000)
+      assert.equal(await c.ev(() => window.__host.closed), true, 'a second Escape reaches the host menu')
+      await mOpen(c, { id }); await mTrig(c).waitFor({ timeout: 3000 })
+      await c.ev(() => document.querySelector('[data-hf-rm-trigger]').focus()); await c.page.keyboard.press('ArrowRight'); await c.page.keyboard.press('ArrowDown'); await c.page.keyboard.press('Enter')
+      await c.until(() => document.querySelector('.hf-pop[aria-label="Waiting note"]'), null, 4000)
+      assert.equal((await mWrites(c)).length, 0)
+      await c.close()
+    })
+
+    await step('M10 every row carries the hidden id marker; the glyph is added only for chats in Focus', async () => {
+      const c = await mk({ descJsx: true }); await mReady(c)
+      const r = await c.ev(() => {
+        window.__t.engine.applyState(window.__state(3, [window.__mkItem('in-focus')]))
+        const row = window.__registered.find(x => x.area === 'row')
+        const out = id => { const el = row.data.render({ sessionId: id }); return el.t(el.p) }
+        const a = out('plain'), b = out('in-focus')
+        return { a: JSON.stringify(a), b: JSON.stringify(b, (k, v) => typeof v === 'function' ? 'fn' : v) }
+      })
+      const a = JSON.parse(r.a); assert.equal(a.t, 'span'); assert.equal(a.p['data-hf-sid'], 'plain'); assert.equal(a.p.hidden, true)
+      const b = JSON.parse(r.b); assert.equal(b.p.children.length, 2); assert.equal(b.p.children[0].p['data-hf-sid'], 'in-focus'); assert.match(b.p.children[1].p.className, /hf-glyph/)
       await c.close()
     })
 

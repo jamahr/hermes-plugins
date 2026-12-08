@@ -2,7 +2,7 @@
 
 Usage: HERMES_AGENT_SRC=<hermes-agent checkout> HERMES_FOCUS_DB=<a state.db> python scripts/real_summary_check.py [session-id]
 Run it with the Python that runs Hermes. Needs summaries turned on in $HERMES_HOME/hermes-focus/settings.json (it refuses and
-sends nothing otherwise). External-process / ACP adapters are always refused in 0.1.0. Reads the state.db read-only (the title and messages of ONE chat are sent to the approved provider and
+sends nothing otherwise). External-process / ACP adapters are always refused. Reads the state.db read-only (the title and messages of ONE chat are sent to the approved provider and
 model, see the README), writes only a scratch state file, and spends exactly one model call. Point HERMES_FOCUS_DB at a throwaway
 database (tests/fixture_sessions.py builds one) to keep real chat text out of the call. The output shows the approved provider
 and model, the destination Hermes resolved (not independently attested), and what the response reported; it exits non-zero when they disagree.
