@@ -19,12 +19,15 @@
 |---|---|---|---|
 | [secure-share](secure-share/) | One-time links that keep your passwords and API keys out of the agent chat. | prototype | `cp -r secure-share ~/.hermes/plugins/secure-share && hermes plugins enable secure-share` |
 | [artifact-hub](artifact-hub/) | A private home for HTML artifacts and Spaces, on the dashboard and desktop. | prototype | `cp -r artifact-hub ~/.hermes/plugins/artifact-hub && hermes plugins enable artifact-hub` |
+| [project-home](project-home/) | A Projects hub for Hermes Desktop: project notes, instructions, context files, memory and scheduled tasks in one place. | prototype | `cp -r project-home ~/.hermes/plugins/project-home && hermes plugins enable project-home` |
 
 ## Using a plugin
 
 1. Clone this repo.
 2. Copy the plugin folder into `~/.hermes/plugins/`.
 3. Run `hermes plugins enable <name>` and restart the dashboard if the plugin's README says so.
+
+On the Mac app, plugins with a Desktop half (artifact-hub, project-home) install from **Capabilities → Plugins → Install from Git** with `jamahr/hermes-plugins/<name>`.
 
 Read the plugin's own README first, especially its Limits section.
 
