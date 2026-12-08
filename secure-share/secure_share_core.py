@@ -16,6 +16,7 @@ destination is resolved against THAT home at submit time (its ``.env``, ``secret
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import errno
 import fcntl
@@ -418,7 +419,8 @@ def _sweep(db: dict, orphans: bool = True) -> None:
     now = _now()
     items = db["items"]
     for item_id, it in list(items.items()):
-        if it.get("state") == "storing" and now - it.get("storing_ts", 0) > STORING_TIMEOUT:
+        if (it.get("state") == "storing" and now - it.get("storing_ts", 0) > STORING_TIMEOUT
+                and not _writer_active(item_id)):  # a slow write that is still running keeps its item (L1)
             it["state"] = "pending"
             it.pop("storing_ts", None)
             it.pop("storing_nonce", None)
@@ -436,6 +438,7 @@ def _sweep(db: dict, orphans: bool = True) -> None:
             it.setdefault("closed_ts", now)
             if now - it["closed_ts"] > KEEP_TERMINAL_SECONDS:
                 del items[item_id]
+    _sweep_quarantine(state_dir())
     if not orphans:
         return
     blobs = state_dir() / "blobs"
@@ -444,6 +447,65 @@ def _sweep(db: dict, orphans: bool = True) -> None:
             if p.suffix == ".enc" and items.get(p.stem, {}).get("state") != "pending":
                 with contextlib.suppress(OSError):
                     p.unlink()
+            elif p.suffix == ".writing" and items.get(p.stem, {}).get("state") != "storing" and not _writer_active(p.stem):
+                with contextlib.suppress(OSError):
+                    p.unlink()
+
+
+def _writer_active(item_id: str) -> bool:
+    """True while a submit still holds this item's write lock (L1). The lock dies with its process, so a crashed
+    writer never blocks the revert to ``pending``."""
+    try:
+        fd = os.open(_blob_path(item_id).with_suffix(".writing"), os.O_RDONLY | os.O_NOFOLLOW)
+    except (OSError, ShareError):
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _take_writer_lock(item_id: str) -> int:
+    """Create and lock ``blobs/<id>.writing``. Called under the store lock, so nobody else can hold it."""
+    try:
+        fd = os.open(_blob_path(item_id).with_suffix(".writing"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise ShareError("busy", "Secure Share can't write its data right now. Try again in a moment.") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise ShareError("not_pending", "This link can't take a value any more.") from None
+    return fd
+
+
+def _release_writer_lock(fd: int, item_id: str) -> None:
+    with contextlib.suppress(OSError, ShareError):
+        os.unlink(_blob_path(item_id).with_suffix(".writing"))
+    with contextlib.suppress(OSError):
+        os.close(fd)
+
+
+def _sweep_quarantine(d: Path) -> None:
+    """Delete quarantined ciphertext (``blobs.corrupt-<stamp>``) once it is older than MAX_TTL: no link could still
+    be valid, and the old blobs sit next to the key (L7). ``items.json.corrupt-*`` holds only hashes and stays."""
+    with contextlib.suppress(OSError):
+        for q in d.glob("blobs.corrupt-*"):
+            try:
+                made = calendar.timegm(time.strptime(q.name.split("corrupt-", 1)[1], "%Y%m%dT%H%M%S"))
+            except ValueError:
+                continue
+            if _now() - made <= MAX_TTL or q.is_symlink() or not q.is_dir():
+                continue
+            for p in q.iterdir():
+                if p.suffix == ".enc" and not p.is_symlink():
+                    with contextlib.suppress(OSError):
+                        p.unlink()
+            with contextlib.suppress(OSError):  # only goes if nothing unexpected is left inside
+                q.rmdir()
 
 
 def sweep() -> None:
@@ -870,6 +932,16 @@ def public_base_url() -> str:
     return "http://127.0.0.1:9119"
 
 
+def insecure_base_url_warning() -> Optional[str]:
+    """A warning when links point at plain http on a host that isn't this machine (L4), else None."""
+    parts = urlsplit(public_base_url())
+    host = (parts.hostname or "").lower()
+    if parts.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+        return ("warning: the link base URL is plain http on a non-local host, so the value would cross the network "
+                "unencrypted. Set SECURE_SHARE_BASE_URL to an https address before sending anything real.")
+    return None
+
+
 def make_url(item_id: str, token: str) -> str:
     return f"{public_base_url()}/dashboard-plugins/secure-share/app/index.html#{item_id}.{token}"
 
@@ -1086,18 +1158,22 @@ def submit(item_id: Any, token: Any, value: Any = None, identifier: Any = None, 
                 raise ShareError("bad_input", "Enter a value first.")
             if spec["type"] == "env":
                 check_env_value(val)  # rejected here: the item stays pending and nothing is written
+        wfd = _take_writer_lock(item_id)  # held until the write is over, so a sweep can't re-open a slow submit (L1)
         it["state"] = "storing"
         it["storing_ts"] = _now()
         it["storing_nonce"] = nonce
     try:
-        with as_profile(home):
-            if kind == "login":
-                write_login_to_vault(spec, label, ident, pw, otp)
-            else:
-                write_secret_to_dest(spec, val)
-    except BaseException:
-        _storing_to_pending(item_id, nonce)
-        raise
+        try:
+            with as_profile(home):
+                if kind == "login":
+                    write_login_to_vault(spec, label, ident, pw, otp)
+                else:
+                    write_secret_to_dest(spec, val)
+        except BaseException:
+            _storing_to_pending(item_id, nonce)
+            raise
+    finally:
+        _release_writer_lock(wfd, item_id)
     with _locked(LOCK_TIMEOUT_FINISH) as db:
         it = db["items"].get(item_id)
         if it is not None and it.get("state") in ("storing", "pending"):

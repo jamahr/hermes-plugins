@@ -38,6 +38,10 @@ ShareError = core.ShareError
 
 
 def _emit(args, payload: dict, text_lines: list[str]) -> None:
+    if "url" in payload:  # a new link: warn (stderr, so --json output stays clean) if it is plain http on a remote host
+        warning = core.insecure_base_url_warning()
+        if warning:
+            print(warning, file=sys.stderr)
     if getattr(args, "json", False):
         print(json.dumps(payload))
     else:

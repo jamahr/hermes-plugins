@@ -184,7 +184,8 @@
 
   function passwordField(id, what) {
     var input = el("input", {
-      id: id, type: "password", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false"
+      // "one-time-code": with "off", Chrome can still offer to save the typed secret as a (synced) password.
+      id: id, type: "password", autocomplete: "one-time-code", autocapitalize: "off", autocorrect: "off", spellcheck: "false"
     });
     var toggle = el("button", { type: "button", class: "toggle", text: "Show", "aria-label": "Show " + what,
                                 "aria-pressed": "false" });
@@ -470,12 +471,12 @@
         raw = sessionStorage.getItem(STASH_KEY) || "";
         if (raw) sessionStorage.removeItem(STASH_KEY);
       } catch (e) { raw = ""; }
-      if (raw) {
-        try { history.replaceState(null, "", location.pathname + location.search + "#" + raw); } catch (e) { /* ignore */ }
-      }
     } else {
       try { sessionStorage.removeItem(STASH_KEY); } catch (e) { /* ignore */ }
     }
+    // The link now lives only in memory (and sessionStorage for the sign-in round trip), so take it out of the
+    // address bar at once: it should not sit in the URL or the browser history until the link is used.
+    dropFragment();
     var dot = raw.indexOf(".");
     if (dot < 1 || dot === raw.length - 1) return false;
     linkId = raw.slice(0, dot);
@@ -483,8 +484,18 @@
     return true;
   }
 
+  function isPlainHttpRemote() {
+    var h = location.hostname;
+    return location.protocol === "http:" && h !== "localhost" && h !== "127.0.0.1" && h !== "[::1]";
+  }
+
   function start() {
-    if (!readHash()) { viewInvalid("invalid"); return; }
+    if (isPlainHttpRemote()) {  // a value typed or shown over plain http would cross the network unencrypted
+      dropFragment();
+      viewMessage("This page isn't secure", "Open this link over https. Over plain http a secret could be read on the network. Ask Hermes to fix the link address.", "warn", "warn");
+      return;
+    }
+    if (!linkId && !readHash()) { viewInvalid("invalid"); return; }  // Retry calls start() again: the link is in memory
     viewLoading();
     post("describe", withId()).then(function (r) {
       if (r.status === 401) { viewSignedOut(); return; }

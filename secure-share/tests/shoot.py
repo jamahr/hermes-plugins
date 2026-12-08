@@ -194,7 +194,8 @@ async def run_flows(b, results):
     record("signed-out view", "Sign in to continue" in await b.js("document.body.innerText"))
     await b.js(click(".actions button"))
     await asyncio.sleep(1.5)
-    record("login redirect carries only the page path", await b.js("location.pathname + location.search + location.hash") == "/dashboard-plugins/secure-share/app/index.html#" + hash_[1:])
+    # L2: the link is taken out of the address bar as soon as the page has read it, also after the sign-in round trip
+    record("link kept out of the address bar", await b.js("location.pathname + location.search + location.hash") == "/dashboard-plugins/secure-share/app/index.html")
     record("stash deleted after restore", await b.js("sessionStorage.getItem('secure-share-hash')") is None)
     record("restored link shows the request", "Hermes is asking for" in await b.js("document.body.innerText") and "OpenAI API key" in await b.js("document.body.innerText"))
     record("localStorage never used", await b.js("localStorage.length") == 0)
@@ -250,7 +251,7 @@ async def run_flows_2(b, results):
     record("send enabled after typing", not await b.js("document.querySelector('button[type=submit]').disabled"))
     await b.js(click(".toggle"))
     record("show toggle unmasks", await b.js("document.querySelector('#f-value').type") == "text")
-    record("input attributes", await b.js("(()=>{const e=document.querySelector('#f-value');return e.autocomplete==='off'&&e.getAttribute('autocapitalize')==='off'&&e.getAttribute('autocorrect')==='off'&&e.spellcheck===false})()"))
+    record("input attributes", await b.js("(()=>{const e=document.querySelector('#f-value');return e.autocomplete==='one-time-code'&&e.getAttribute('autocapitalize')==='off'&&e.getAttribute('autocorrect')==='off'&&e.spellcheck===false})()"))
 
     # hostile label/note render as text
     evil = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>'

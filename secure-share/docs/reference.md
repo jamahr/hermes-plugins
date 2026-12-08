@@ -21,9 +21,15 @@ after the check cannot redirect it. Existing files are never replaced without `-
 ## Behaviour worth knowing
 
 - `submit` marks the item `storing`, writes the destination **outside** the store lock, then finishes. A `storing`
-  item older than 2 minutes goes back to pending. The lock wait is 3 s, then the API answers 503 "busy, try again".
+  item older than 2 minutes goes back to pending, unless its writer still holds the per-item write lock
+  (`blobs/<id>.writing`): a slow write is never re-opened for a second submit, and a crashed writer's lock dies with it.
+  The lock wait is 3 s, then the API answers 503 "busy, try again".
 - A damaged `items.json` is set aside (`items.json.corrupt-<time>`, with `blobs/` moved next to it), audited, and the
-  call fails with `store_corrupt`; nothing is deleted.
+  call fails with `store_corrupt`. Nothing is deleted at that moment; the set-aside `blobs.corrupt-<time>` folder is
+  removed after 7 days, since no link can still be valid by then. `items.json.corrupt-*` holds only hashes and stays.
+- The page removes the link from the address bar as soon as it has read it. Its secret fields use
+  `autocomplete="one-time-code"` so the browser does not offer to save them as a password. Over plain `http` on a
+  non-local host the CLI warns on stderr and the page refuses to run.
 - The key is created atomically (temp file + `link()`), and its 0600 mode, the state folder's 0700 and the owner are
   enforced on every load (wrong owner or type fails closed).
 - `send --from-file` refuses symlinks and non-regular files, creates the link only after the read and encryption
