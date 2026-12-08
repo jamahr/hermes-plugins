@@ -1,0 +1,1045 @@
+// Renderer tests: the exact checkout's desktop/plugin.js, loaded into a real Chromium page against the real plugin API
+// (tests/e2e/backend.py on a scratch state file, synthetic sessions, isolated HERMES_HOME). The Hermes SDK is a small stub,
+// so each test controls scope changes (profile, connection, activation epoch) and can hold, release, fail or
+// answer any REST call. No Hermes install, no network, no real model.
+//
+//   node tests/renderer/renderer.cjs          prints one PASS/FAIL line per case and `SUMMARY renderer: n/N`
+//
+// Needs Playwright + Chromium (see README "Tests"). Prints `SKIPPED renderer: <reason>` and exits 0 when they are absent.
+const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert'), crypto = require('crypto')
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
+process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
+const L = require('../e2e/lib.cjs')
+const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
+const EXPECTED = 55
+const why = L.whyRendererCannotRun()
+if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
+
+const PORT = 9470, API = `http://127.0.0.1:${PORT}/api/plugins/hermes-focus`
+const STATE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-')), 'state.json')
+const results = [], ALL_ERRORS = [], OPEN = new Set()
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+// ---- the plugin file, turned into a classic script that runs against window.__sdk (stubs); its source is otherwise untouched
+function pluginScript() {
+  let src = fs.readFileSync(PLUGIN_JS, 'utf8')
+  const swaps = [
+    [/^import \* as SDK from '@hermes\/plugin-sdk'$/m, 'const SDK = window.__sdk'],
+    [/^import \{([^}]*)\} from '@hermes\/plugin-sdk'$/m, 'const SDK = window.__sdk; const {$1} = window.__sdk'],
+    [/^import \{([^}]*)\} from 'react'$/m, 'const {$1} = window.__react'],
+    [/^import \{ jsx \} from 'react\/jsx-runtime'$/m, 'const { jsx } = window.__jsxrt'],
+    [/^export default \{/m, 'window.__plugin = {']
+  ]
+  for (const [a, b] of swaps) src = src.replace(a, b)
+  assert.ok(src.includes('window.__plugin = {') && src.includes('window.__sdk') && !/^import /m.test(src), 'plugin.js has an import form this harness does not know')
+  return `(function(){\n${src}\nwindow.__t = { get engine() { return engine }, parseWhen: typeof parseWhen === 'function' ? parseWhen : undefined, parseDay: typeof parseDay === 'function' ? parseDay : undefined, dayText: typeof dayText === 'function' ? dayText : undefined }\n})()`
+}
+const PLUGIN_BYTES = fs.readFileSync(PLUGIN_JS)
+const PLUGIN_SHA = crypto.createHash('sha256').update(PLUGIN_BYTES).digest('hex')
+
+const STUBS = () => {
+  const atom = v => { let val = v; const subs = new Set(); return { get: () => val, set: x => { val = x; subs.forEach(f => f(val)) }, subscribe: f => { subs.add(f); f(val); return () => subs.delete(f) } } }
+  window.__epoch = { v: 0 }
+  window.__notes = []; window.__calls = []; window.__opened = []; window.__openOpts = []; window.__disposers = []; window.__registered = []; window.__hold = null; window.__openResult = 'ok'
+  window.__sdk = {
+    host: {
+      state: { profile: atom('A'), connectionId: atom('local'), focusedStoredSessionId: atom(null), focusedSessionOwner: atom({ connectionId: 'local', profile: 'A' }) },
+      notify: n => { window.__notes.push(n) },
+      openSession: (id, opts) => { window.__opened.push(id); window.__openOpts.push(opts || null); if (window.__openResult === 'nohydrate') return opts && opts.awaitHydration ? Promise.reject(new Error('hydration timed out')) : Promise.resolve(); return window.__openResult === 'ok' ? Promise.resolve() : Promise.reject(new Error('cannot open')) }
+    },
+    PANES_AREA: 'panes', PALETTE_AREA: 'palette', SESSION_ROW_AREAS: { trailing: 'row' },
+    gatewayActivationEpoch: () => window.__epoch.v, useGatewayActivationEpoch: () => window.__epoch.v, useValue: a => a.get()
+  }
+  window.__react = { useEffect() {}, useRef: () => ({ current: null }), useSyncExternalStore() {} }
+  window.__jsxrt = { jsx: () => null }
+  const api = '/api/plugins/hermes-focus'
+  const real = (path, opts) => {
+    const method = (opts && opts.method) || 'GET'
+    return fetch(api + path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify((opts && opts.body) || {}) })
+      .then(async r => { const t = await r.text(); if (!r.ok) { const e = new Error(r.status + ': ' + t); e.status = r.status; throw e } return JSON.parse(t) })
+  }
+  window.__real = real
+  window.__mkCtx = tag => ({
+    register: s => window.__registered.push(s), addEventListener: (t, ty, fn, o) => t.addEventListener(ty, fn, o), setInterval: () => 0, onDispose: fn => { window.__disposers.push(fn) },
+    storage: { get: (k, d) => d, set: () => {} },
+    rest: (path, opts) => {
+      const call = { path, method: (opts && opts.method) || 'GET', body: opts && opts.body, via: tag, scope: window.__sdk.host.state.profile.get() + '|' + window.__epoch.v, done: false }
+      window.__calls.push(call)
+      if (window.__hold && window.__hold(call)) {
+        return new Promise((res, rej) => {
+          call.held = true
+          call.release = () => { call.held = false; real(path, opts).then(res, rej) }
+          call.resolveWith = v => { call.held = false; res(v) }
+          call.rejectWith = msg => { call.held = false; const e = new Error(msg); rej(e) }
+          call.commitThenFail = msg => { call.held = false; real(path, opts).then(() => rej(new Error(msg)), () => rej(new Error(msg))) }
+        })
+      }
+      return real(path, opts)
+    }
+  })
+  window.__ctx = window.__mkCtx('A')
+  window.__mkItem = (id, extra) => Object.assign({ id, status: 'now', note: null, until: null, review: null, review_day: null, review_due: false, returned_at: null, added_at: 1, moved_at: 1, summary: null,
+    op: 'op-' + id, inc: 'inc-' + id, summary_gen: 0, exists: true, title: 'Chat ' + id, last_activity: Date.now() - 60000, source: 'desktop', lineage: [id], msg_count: 2, can_undo: false,
+    summary_stale: false, summarizing: false, summary_failed: false, meta_unavailable: false }, extra || {})
+  window.__state = (rev, items, extra) => Object.assign({ rev, now: Date.now(), today: '2026-12-08', tz: 'EST', items, summarizer: { enabled: false, state: 'off', provider: null, model: null, reason: 'summaries are off' }, sessions_ok: true }, extra || {})
+}
+
+async function client(opts = {}) {
+  const browser = opts.browser || await L.chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || undefined, args: ['--no-sandbox'] })
+  const context = await browser.newContext({ viewport: { width: 700, height: 800 }, timezoneId: opts.tz || 'America/New_York', locale: 'en-US' })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', e => { errors.push(String(e.message)); ALL_ERRORS.push(String(e.message)) })
+  await page.goto(`http://127.0.0.1:${PORT}/__blank`)
+  await page.evaluate(STUBS)
+  if (opts.hold) await page.evaluate(`window.__hold = ${opts.hold}`)
+  if (opts.noHostNotify) await page.evaluate(() => { delete window.__sdk.host.notify })
+  if (opts.noEpochHook) await page.evaluate(() => { delete window.__sdk.useGatewayActivationEpoch; delete window.__sdk.gatewayActivationEpoch; window.__jsxrt.jsx = (t, p, ...ch) => ({ t, p, ch }) })
+  await page.addScriptTag({ content: pluginScript() })
+  await page.evaluate(() => {
+    window.__plugin.register(window.__ctx)
+    if (!window.__t.engine) return // a Desktop without the activation-epoch hook: the plugin registers only its explanation pane
+    const root = document.createElement('div'); root.id = 'root'; root.className = 'hf-root'; root.style.cssText = 'width:300px;height:700px;position:relative'; document.body.appendChild(root)
+    const e = window.__t.engine; e.attach(root); e.setVisible(true)
+  })
+  const c = {
+    browser, context, page, errors,
+    ev: (fn, arg) => page.evaluate(fn, arg),
+    until: (fn, arg, timeout = 8000) => page.waitForFunction(fn, arg, { timeout }),
+    calls: () => page.evaluate(() => window.__calls.map(c => ({ method: c.method, path: c.path, body: c.body, held: !!c.held, scope: c.scope, via: c.via }))),
+    notes: () => page.evaluate(() => window.__notes.map(n => ({ message: n.message, action: n.action && n.action.label, secondary: n.secondaryAction && n.secondaryAction.label }))),
+    lastNoteAction: () => page.evaluate(() => { const n = window.__notes[window.__notes.length - 1]; if (n && n.action) n.action.onClick(); return !!(n && n.action) }),
+    setFocus: (id, owner) => page.evaluate(([id, owner]) => { window.__sdk.host.state.focusedSessionOwner.set(owner); window.__sdk.host.state.focusedStoredSessionId.set(id) }, [id, owner]),
+    switchProfile: p => page.evaluate(p => window.__sdk.host.state.profile.set(p), p),
+    close: async () => { OPEN.delete(c); await context.close(); if (!opts.browser) await browser.close() }
+  }
+  OPEN.add(c)
+  return c
+}
+const openAll = c => c.ev(() => { const e = window.__t.engine; for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() })
+const heldCalls = c => c.ev(() => window.__calls.filter(x => x.held).length)
+const releaseHeld = (c, pred) => c.ev(p => { const f = p ? eval('(' + p + ')') : () => true; window.__calls.filter(x => x.held && f(x)).forEach(x => x.release()) }, pred || null)
+const api = async (m, p, b) => { const r = await fetch(API + p, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() } }
+const resetState = () => { fs.writeFileSync(STATE, JSON.stringify({ version: 1, rev: 0, items: {}, removed: {} })); try { fs.unlinkSync(path.join(HOME, 'hermes-focus', 'settings.json')) } catch (_) { /* none */ } }
+const summariesOn = () => { fs.mkdirSync(path.join(HOME, 'hermes-focus'), { recursive: true }); fs.writeFileSync(path.join(HOME, 'hermes-focus', 'settings.json'), JSON.stringify({ summaries: 'on', summary_provider: 'fake-provider', summary_model: 'fake-small-model' })) }
+const waitState = async (pred, ms = 6000) => { const end = Date.now() + ms; for (;;) { try { if (pred(readState())) return } catch (_) { /* mid-write */ } if (Date.now() > end) throw new Error('state file never reached the expected value: ' + fs.readFileSync(STATE, 'utf8').slice(0, 300)); await sleep(50) } }
+const readState = () => JSON.parse(fs.readFileSync(STATE, 'utf8'))
+const sessionIds = async n => (await api('GET', '/desktop/sessions?limit=' + (n || 6))).body.sessions.map(s => s.id)
+const SHOT = L.SHOTS
+
+async function step(name, fn) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return // debugging aid: run one case (the final count check then fails on purpose)
+  resetState()
+  const t = Date.now()
+  try { await fn(); results.push({ name, pass: true }); console.log('PASS', name, `(${Date.now() - t} ms)`) }
+  catch (e) {
+    for (const c of OPEN) await c.context.close().catch(() => {})
+    OPEN.clear(); results.push({ name, pass: false }); console.log('FAIL', name, '::', String(e && e.stack || e).split('\n').slice(0, 5).join(' | ').slice(0, 600)) }
+}
+
+;(async () => {
+  console.log('PLUGIN_JS_SHA256', PLUGIN_SHA, '(' + PLUGIN_BYTES.length + ' bytes, the checkout\'s own desktop/plugin.js)')
+  const be = await L.startBackend(STATE, PORT, 0, { home: HOME })
+  const browser = await L.chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || undefined, args: ['--no-sandbox'] })
+  const mk = o => client(Object.assign({ browser }, o || {}))
+  try {
+    // ============================================================ B1: scope (connection, profile, activation epoch)
+    await step('B1 a late read from profile A cannot fill profile B or raise its revision floor', async () => {
+      const c = await mk({ hold: '() => true' })
+      await c.until(() => window.__calls.length >= 1)
+      await c.switchProfile('B') // A's read is still in flight; B's read starts
+      await c.until(() => window.__calls.length >= 2)
+      const [a, b] = await c.ev(() => window.__calls.map(x => x.scope))
+      assert.notEqual(a, b)
+      await c.ev(() => { const [ca, cb] = window.__calls; cb.resolveWith(window.__state(1, [window.__mkItem('b1')])) })
+      await c.ev(() => { window.__calls[0].resolveWith(window.__state(10, [window.__mkItem('a1')])) }) // A answers late, at a much higher revision
+      await sleep(150)
+      const s = await c.ev(() => ({ ids: window.__t.engine.items.map(i => i.id), rev: window.__t.engine.rev }))
+      assert.deepEqual(s, { ids: ['b1'], rev: 1 })
+      // the other order: A's answer first, B's second (B's rev 1 must not be dropped as "older")
+      await c.switchProfile('C'); await c.until(() => window.__calls.length >= 3)
+      await c.ev(() => { window.__calls[1].resolveWith(window.__state(10, [window.__mkItem('b-late')])); window.__calls[2].resolveWith(window.__state(1, [window.__mkItem('c1')])) })
+      await sleep(150)
+      assert.deepEqual(await c.ev(() => window.__t.engine.items.map(i => i.id)), ['c1'])
+      await c.close()
+    })
+
+    await step('B1 a write queued under B is never dispatched under C, and a late acknowledgement does not touch C', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.switchProfile('B')
+      await c.ev(() => { const e = window.__t.engine; e.applyState(window.__state(3, [window.__mkItem('alpha'), window.__mkItem('bravo')])) })
+      await c.ev(() => { const e = window.__t.engine; e.commit('alpha', 'waiting', { note: 'x' }, 'move'); e.commit('bravo', 'waiting', { note: 'y' }, 'move') })
+      await sleep(100)
+      assert.equal((await c.calls()).filter(x => x.method !== 'GET').length, 1, 'the second write waits behind the first')
+      await c.switchProfile('C')
+      await c.ev(() => window.__calls.filter(x => x.held).forEach(x => x.resolveWith({ rev: 99, op: 'opX', item: window.__mkItem('alpha', { status: 'waiting', note: 'x' }) })))
+      await sleep(250)
+      assert.equal((await c.calls()).filter(x => x.method !== 'GET').length, 1, 'nothing more was sent after the scope changed')
+      const s = await c.ev(() => ({ items: window.__t.engine.items.length, rev: window.__t.engine.rev, writes: window.__t.engine.writes }))
+      assert.ok(s.rev < 99 && s.writes === 0, JSON.stringify(s))
+      assert.equal((await c.notes()).filter(n => n.action).length, 0, 'no Undo for a write that belonged to another profile')
+      await c.close()
+    })
+
+    await step('B1 the same session id in two profiles: A\'s acknowledgement leaves B\'s card alone', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.ev(() => window.__t.engine.applyState(window.__state(5, [window.__mkItem('x')])))
+      await c.ev(() => window.__t.engine.commit('x', 'waiting', { note: 'from A' }, 'move'))
+      await c.switchProfile('B')
+      await c.ev(() => window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { note: null })])))
+      await c.ev(() => window.__calls.filter(x => x.held).forEach(x => x.resolveWith({ rev: 9, op: 'opA', item: window.__mkItem('x', { status: 'waiting', note: 'from A' }) })))
+      await sleep(250)
+      const s = await c.ev(() => ({ st: window.__t.engine.by('x').status, note: window.__t.engine.by('x').note, rev: window.__t.engine.rev }))
+      assert.deepEqual(s, { st: 'now', note: null, rev: 3 })
+      assert.equal((await c.notes()).length, 0)
+      await c.close()
+    })
+
+    await step('B1 a summary trigger from profile A never reaches profile B, and a late summary does not land in B', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET" || x.held' })
+      const on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+      await c.ev(o => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x'), window.__mkItem('y')], o)), on)
+      await sleep(100)
+      const sums = await c.ev(() => window.__calls.filter(x => /summarize/.test(x.path)).length)
+      assert.ok(sums >= 1, 'summaries were requested under A')
+      await c.switchProfile('B')
+      await c.ev(o => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { inc: 'other' })], o)), { summarizer: { enabled: false } })
+      await c.ev(() => window.__calls.filter(x => x.held && /summarize/.test(x.path)).forEach(x => x.resolveWith({ summary: { text: 'A text', msg_count: 2 }, summary_gen: 5, cached: false })))
+      await sleep(200)
+      assert.equal(await c.ev(() => window.__t.engine.by('x').summary), null, 'B\'s card did not receive A\'s summary')
+      // an eligible A snapshot that lands late must not start summaries for B
+      const c2 = await mk({ hold: '(x) => x.path === "/desktop/state"' })
+      await c2.until(() => window.__calls.length >= 1)
+      await c2.switchProfile('B'); await c2.ev(() => { window.__hold = null })
+      await c2.ev(o => window.__calls[0].resolveWith(window.__state(7, [window.__mkItem('x'), window.__mkItem('y')], o)), on)
+      await sleep(250)
+      assert.equal(await c2.ev(() => window.__calls.filter(x => /summarize/.test(x.path)).length), 0)
+      await c.close(); await c2.close()
+    })
+
+    await step('B1 while the pane is hidden, a scope change still discards in-flight work and the next show reads the new scope', async () => {
+      const c = await mk({ hold: '(x) => x.path === "/desktop/state"' })
+      await c.until(() => window.__calls.length >= 1)
+      await c.ev(() => { const e = window.__t.engine; e.setVisible(false); e.detach(document.getElementById('root')) })
+      await c.switchProfile('B')
+      await c.ev(() => window.__calls[0].resolveWith(window.__state(9, [window.__mkItem('a-late')])))
+      await sleep(150)
+      assert.deepEqual(await c.ev(() => { const e = window.__t.engine; return { n: e.items.length, rev: e.rev, st: e.status } }), { n: 0, rev: 0, st: 'loading' })
+      await c.ev(() => { window.__hold = null; const e = window.__t.engine; e.setVisible(true) })
+      await c.until(() => window.__t.engine.status === 'ready')
+      assert.ok(await c.ev(() => window.__calls.length) >= 2)
+      await c.close()
+    })
+
+    await step('B1 menus, prompts, the picker and toast buttons of the old scope are discarded and do nothing', async () => {
+      const c = await mk()
+      await c.ev(() => { window.__hold = null; window.__t.engine.applyState(window.__state(4, [window.__mkItem('x'), window.__mkItem('y')])) })
+      await c.ev(() => { const e = window.__t.engine; e.openMenu('x', { left: 10, right: 20, top: 10, bottom: 20, width: 10, height: 10 }, null) })
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu').length), 1)
+      await c.ev(() => { window.__t.engine.beginMove('y', 'waiting') })
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 1)
+      await c.ev(() => { const e = window.__t.engine; e.toast('Moved \u00b7 Chat x', [{ label: 'Undo', fn: () => e.undo('x', 'opX', false) }]) })
+      await c.ev(() => { const e = window.__t.engine; e.closeAll(true); e.openPicker(document.querySelector('.hf-head [data-pick]')) })
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pick').length), 1)
+      const before = (await c.calls()).length
+      await c.switchProfile('B')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu,.hf-pop,.hf-toast').length), 0)
+      assert.equal(await c.lastNoteAction(), true)
+      await sleep(150)
+      const after = (await c.calls()).filter(x => x.method !== 'GET')
+      assert.equal(after.length, 0, 'the stale Undo sent nothing: ' + JSON.stringify(after))
+      assert.ok(before >= 0)
+      await c.close()
+    })
+
+    await step('B1 an activation-epoch change alone (same profile, same connection) fences too, even with no subscription firing', async () => {
+      const c = await mk({ hold: '(x) => x.path === "/desktop/state"' })
+      await c.until(() => window.__calls.length >= 1)
+      await c.ev(() => { window.__epoch.v++ })
+      await c.ev(() => window.__calls[0].resolveWith(window.__state(8, [window.__mkItem('old')])))
+      await sleep(150)
+      assert.equal(await c.ev(() => window.__t.engine.items.length), 0)
+      await c.close()
+    })
+
+    await step('B1 a connection change alone fences too', async () => {
+      const c = await mk({ hold: '(x) => x.path === "/desktop/state"' })
+      await c.until(() => window.__calls.length >= 1)
+      await c.ev(() => window.__sdk.host.state.connectionId.set('remote-1'))
+      await c.ev(() => window.__calls[0].resolveWith(window.__state(8, [window.__mkItem('old')])))
+      await sleep(150)
+      assert.equal(await c.ev(() => window.__t.engine.items.length), 0)
+      await c.close()
+    })
+
+    // ============================================================ B4: Undo belongs to one change
+    await step('B4 no actionable Undo before the server has acknowledged the write; then it is bound to that write', async () => {
+      const ids = await sessionIds(3)
+      await api('POST', '/desktop/items', { id: ids[0] })
+      const c = await mk({ hold: '(x) => x.method === "PATCH"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(id => window.__t.engine.commit(id, 'waiting', { note: 'hold on' }, 'move'), ids[0])
+      await sleep(250)
+      assert.equal((await c.notes()).length, 0, 'no toast, so no Undo, while the write is unacknowledged')
+      await c.ev(() => window.__calls.find(x => x.held).release())
+      await c.until(() => window.__notes.length >= 1)
+      assert.equal((await c.notes()).at(-1).action, 'Undo')
+      await c.close()
+    })
+
+    await step('B4 A moves a card, B moves it again, A presses Undo: B\'s move stands', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id })
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(id => window.__t.engine.commit(id, 'waiting', { note: 'A note' }, 'move'), id)
+      await c.until(() => window.__notes.length >= 1 && window.__notes.at(-1).action)
+      const rev = (await api('GET', '/desktop/state')).body.rev
+      assert.equal((await api('PATCH', '/desktop/items/' + id, { status: 'backlog', note: 'B note', rev })).status, 200) // client B
+      await c.ev(() => window.__t.engine.refresh()); await sleep(300) // A polls and sees the new revision
+      await c.lastNoteAction()
+      await c.until(() => /Changed since/.test(window.__notes.at(-1).message))
+      const it = readState().items[id]
+      assert.equal(it.status, 'backlog'); assert.equal(it.note, 'B note')
+      await c.until(id => window.__t.engine.by(id) && window.__t.engine.by(id).status === 'backlog', id)
+      await c.close()
+    })
+
+    await step('B4 Undo of an add removes the card only if nobody touched it; Undo of a removal restores only that removal', async () => {
+      const [id1, id2] = await sessionIds(2)
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(id => { const e = window.__t.engine; e.addNow({ id, title: 'T', last_activity: Date.now(), source: 'desktop', exists: true }) }, id1)
+      await c.until(() => window.__notes.length >= 1 && window.__notes.at(-1).action)
+      const rev = (await api('GET', '/desktop/state')).body.rev
+      await api('PATCH', '/desktop/items/' + id1, { status: 'waiting', note: 'B touched it', rev })
+      await c.lastNoteAction()
+      await c.until(() => /Changed since/.test(window.__notes.at(-1).message))
+      assert.equal(readState().items[id1].note, 'B touched it', 'the add was not undone over B\'s change')
+      // removal: A removes id2, B adds it back and removes it again; A's Undo must not resurrect an older copy
+      await api('POST', '/desktop/items', { id: id2 })
+      await c.ev(() => window.__t.engine.refresh()); await c.until(id => window.__t.engine.by(id), id2)
+      await c.ev(id => window.__t.engine.markDone(id), id2)
+      await c.until(() => window.__notes.at(-1) && window.__notes.at(-1).action && /Removed/.test(window.__notes.at(-1).message))
+      await api('POST', '/desktop/items', { id: id2 }); await api('DELETE', '/desktop/items/' + id2, {})
+      await c.lastNoteAction()
+      await c.until(() => /Changed since/.test(window.__notes.at(-1).message))
+      assert.ok(!readState().items[id2])
+      await c.close()
+    })
+
+    await step('B4 a return marker is cleared only after the chat opens, and only the marker that was seen', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id })
+      const st = readState(); st.items[id].returned_at = 1_700_000_000_000; fs.writeFileSync(STATE, JSON.stringify(st))
+      const c = await mk()
+      await c.until(id => window.__t.engine.by(id), id)
+      assert.equal(await c.ev(id => window.__t.engine.by(id).returned_at, id), 1_700_000_000_000)
+      await c.ev(() => { window.__openResult = 'fail' })
+      await c.ev(id => window.__t.engine.openChat(id), id); await sleep(300)
+      assert.equal((await c.calls()).filter(x => /dismiss-return/.test(x.path)).length, 0, 'the chat did not open, so the marker stays')
+      assert.equal(readState().items[id].returned_at, 1_700_000_000_000)
+      // the marker changes on the server before the user opens the chat: the delayed dismissal must not clear the new one
+      const st2 = readState(); st2.items[id].returned_at = 1_700_000_999_000; st2.rev += 1; fs.writeFileSync(STATE, JSON.stringify(st2))
+      await c.ev(() => { window.__openResult = 'ok' })
+      await c.ev(id => window.__t.engine.openChat(id), id); await sleep(500)
+      const d = (await c.calls()).filter(x => /dismiss-return/.test(x.path))
+      assert.equal(d.length, 1); assert.equal(d[0].body.returned_at, 1_700_000_000_000)
+      assert.equal(readState().items[id].returned_at, 1_700_000_999_000, 'the newer marker survived')
+      await c.until(id => window.__t.engine.by(id).returned_at === 1_700_000_999_000, id)
+      await c.close()
+    })
+
+    // ============================================================ S2: failures retry the same action, conflicts keep input
+    await step('S2 a failed add to Now offers Retry for Now (no Backlog form) and retrying adds it to Now', async () => {
+      const [id] = await sessionIds(1)
+      const c = await mk({ hold: '(x) => x.method === "POST" && x.path === "/desktop/items"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(id => window.__t.engine.addNow({ id, title: 'T', last_activity: Date.now(), source: 'desktop', exists: true }), id)
+      await c.until(() => window.__calls.some(x => x.held))
+      await c.ev(() => { window.__hold = null; window.__calls.find(x => x.held).rejectWith('500: {"error":"internal","detail":"simulated"}') })
+      await c.until(() => window.__notes.length >= 1 && window.__notes.at(-1).action)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0, 'no dialog (certainly not the Backlog form)')
+      assert.equal((await c.notes()).at(-1).action, 'Retry')
+      await c.lastNoteAction()
+      await c.until(id => window.__t.engine.by(id) && window.__t.engine.by(id).status === 'now', id)
+      await c.until(() => window.__calls.some(x => x.method === 'POST' && x.path === '/desktop/items' && !x.held))
+      const post = (await c.calls()).filter(x => x.method === 'POST' && x.path === '/desktop/items').at(-1)
+      assert.equal(post.body.status, 'now'); assert.equal(post.body.id, id)
+      await waitState(st => st.items[id] && st.items[id].status === 'now')
+      await c.close()
+    })
+
+    await step('S2 a failed move to Now retries Now, not Backlog', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id, status: 'waiting', note: 'w' })
+      const c = await mk({ hold: '(x) => x.method === "PATCH"' })
+      await c.until(id => window.__t.engine.by(id), id)
+      await c.ev(id => window.__t.engine.moveNow(id), id)
+      await c.until(() => window.__calls.some(x => x.held))
+      await c.ev(() => { window.__hold = null; window.__calls.find(x => x.held).rejectWith('502: {"error":"internal"}') })
+      await c.until(() => window.__notes.length >= 1 && window.__notes.at(-1).action)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0)
+      await c.lastNoteAction()
+      await c.until(id => window.__t.engine.by(id).status === 'now', id)
+      await waitState(st => st.items[id].status === 'now')
+      await c.close()
+    })
+
+    await step('S2 a note conflict reloads, keeps the typed draft in a reopened prompt, and saves on the second try', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id, status: 'waiting', note: 'orig' })
+      const c = await mk()
+      await c.until(id => window.__t.engine.by(id), id)
+      await c.ev(id => window.__t.engine.beginEdit(id), id)
+      await c.ev(() => { const i = document.querySelector('.hf-pop [data-f=note]'); i.value = 'my draft'; i.dispatchEvent(new Event('input', { bubbles: true })) })
+      const rev = (await api('GET', '/desktop/state')).body.rev
+      await api('PATCH', '/desktop/items/' + id, { note: 'theirs', rev }) // client B edits first
+      await c.ev(() => document.querySelector('.hf-pop [data-pc=ok]').click())
+      await c.until(() => { const i = document.querySelector('.hf-pop [data-f=note]'); return i && i.value === 'my draft' && /changed somewhere else/i.test(document.querySelector('.hf-pop [data-hlp]').textContent) })
+      assert.equal(await c.ev(id => window.__t.engine.by(id).note, id), 'theirs', 'the board shows the server\'s version meanwhile')
+      await c.ev(() => document.querySelector('.hf-pop [data-pc=ok]').click())
+      await c.until(id => window.__t.engine.by(id).note === 'my draft', id)
+      await waitState(st => st.items[id].note === 'my draft')
+      await c.close()
+    })
+
+    await step('S2 a delete conflict reloads first, then Retry uses the fresh revision', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id })
+      const c = await mk()
+      await c.until(id => window.__t.engine.by(id), id)
+      const rev = (await api('GET', '/desktop/state')).body.rev
+      await api('PATCH', '/desktop/items/' + id, { status: 'waiting', note: 'B', rev })
+      await c.ev(id => window.__t.engine.markDone(id), id)
+      await c.until(() => window.__notes.length >= 1 && /changed somewhere else/i.test(window.__notes.at(-1).message))
+      assert.equal(await c.ev(id => window.__t.engine.by(id).status, id), 'waiting', 'reloaded: the card shows B\'s move')
+      assert.equal((await c.notes()).at(-1).action, 'Retry')
+      await c.lastNoteAction()
+      await c.until(id => !window.__t.engine.by(id), id)
+      await waitState(st => !st.items[id])
+      const dels = (await c.calls()).filter(x => x.method === 'DELETE'); assert.equal(dels.length, 2)
+      assert.notEqual(dels[0].body.rev, dels[1].body.rev, 'the retry carried the refreshed revision')
+      await c.close()
+    })
+
+    await step('S2 a write that committed but whose reply was lost is reconciled by reloading, not rolled back', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id })
+      const c = await mk({ hold: '(x) => x.method === "PATCH"' })
+      await c.until(id => window.__t.engine.by(id), id)
+      await c.ev(id => window.__t.engine.commit(id, 'waiting', { note: 'did it land' }, 'move'), id)
+      await c.until(() => window.__calls.some(x => x.held))
+      await c.ev(() => { window.__hold = null; window.__calls.find(x => x.held).commitThenFail('network down') })
+      await c.until(id => window.__t.engine.by(id).status === 'waiting' && !window.__t.engine.pop, id)
+      await sleep(300)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0, 'no retry prompt: the change is already there')
+      assert.equal((await c.notes()).filter(n => n.action === 'Retry').length, 0)
+      await waitState(st => st.items[id].note === 'did it land')
+      await c.close()
+    })
+
+    // ============================================================ S3: dates
+    await step('S3 parser: DST gaps and folds are refused, invalid meridiem hours rejected, 2/29 waits for the next leap year (New York)', async () => {
+      const c = await mk({ tz: 'America/New_York' })
+      const r = await c.ev(() => {
+        const t = window.__t, now = new Date(2026, 2, 1, 12, 0).getTime(), out = {}
+        out.gap = t.parseWhen('mar 8 2026 2:30am', now)
+        out.fold = t.parseWhen('nov 1 2026 1:30am', now)
+        out.badHour = t.parseWhen('tomorrow 13pm', now)
+        out.zero = t.parseWhen('tomorrow 0am', now)
+        out.midnight = t.parseWhen('tomorrow 12am', now)
+        out.badMinute = t.parseWhen('tomorrow 9:75am', now)
+        const now2 = new Date(2028, 2, 2, 12, 0).getTime(), leap = t.parseWhen('2/29', now2); out.leap = leap.ts ? [new Date(leap.ts).getFullYear(), new Date(leap.ts).getMonth(), new Date(leap.ts).getDate()] : leap
+        out.feb30 = t.parseWhen('feb 30', now)
+        out.badYear = t.parseWhen('2/29/2027', now)
+        const sat = new Date(2026, 2, 7, 12, 0).getTime(), tom = t.parseWhen('tomorrow', sat); out.springTomorrow = tom.ts ? [new Date(tom.ts).getDate(), new Date(tom.ts).getHours()] : tom
+        const fall = new Date(2026, 9, 31, 12, 0).getTime(), tom2 = t.parseWhen('tomorrow 9am', fall); out.fallTomorrow = tom2.ts ? [new Date(tom2.ts).getDate(), new Date(tom2.ts).getHours()] : tom2
+        out.weeks = t.parseWhen('in 2 weeks', new Date(2026, 2, 1, 12, 0).getTime()).day
+        out.ok = t.parseWhen('fri 3pm', now); out.past = t.parseWhen('mar 1 2026 8am', now)
+        return out
+      })
+      assert.match(r.gap.err, /doesn.t exist/); assert.match(r.fold.err, /happens twice/); assert.match(r.badHour.err, /doesn.t look right/)
+      assert.match(r.zero.err, /doesn.t look right/); assert.ok(r.midnight.ts, '12am is midnight'); assert.match(r.badMinute.err, /doesn.t look right/)
+      assert.deepEqual(r.leap, [2032, 1, 29]); assert.match(r.feb30.err, /doesn.t exist/); assert.match(r.badYear.err, /doesn.t exist/)
+      assert.deepEqual(r.springTomorrow, [8, 9], 'tomorrow 9 am across the spring-forward night is still 9 am'); assert.deepEqual(r.fallTomorrow, [1, 9])
+      assert.equal(r.weeks, '2026-03-15'); assert.ok(r.ok.ts); assert.match(r.past.err, /already passed/)
+      await c.close()
+    })
+
+    await step('S3 snooze preview names the zone it will store; a nonexistent local time shows an error and cannot be saved', async () => {
+      const [id] = await sessionIds(1)
+      await api('POST', '/desktop/items', { id })
+      const c = await mk({ tz: 'America/New_York' })
+      await c.until(id => window.__t.engine.by(id), id)
+      await c.ev(id => window.__t.engine.beginMove(id, 'snoozed'), id)
+      const type = txt => c.ev(t => { const i = document.querySelector('.hf-pop [data-f=date]'); i.value = t; i.dispatchEvent(new Event('input', { bubbles: true })) }, txt)
+      await type('dec 24 2099 3pm')
+      const ok = await c.ev(() => document.querySelector('.hf-pop [data-hlp]').textContent)
+      assert.match(ok, /^\u2192 .*3\u00a0pm \((EST|EDT|GMT-5|GMT-4)\)$/, ok)
+      await type('mar 8 2099 2:30am') // 2099-03-08 is a Sunday; the spring-forward date for 2099 is Mar 8
+      const bad = await c.ev(() => ({ t: document.querySelector('.hf-pop [data-hlp]').textContent, dis: document.querySelector('.hf-pop [data-pc=ok]').disabled }))
+      assert.ok(bad.dis, 'cannot save: ' + bad.t)
+      await c.close()
+    })
+
+    await step('S3 editing a backlog note keeps an old review day: the box is pre-filled with a parseable day and the day is sent unchanged', async () => {
+      const [id] = await sessionIds(1)
+      const t0 = (await api('GET', '/desktop/state')).body.today, soon = new Date(Date.parse(t0 + 'T00:00:00Z') + 3 * 86400000).toISOString().slice(0, 10) // relative to the server's today, so the seed never ages out
+      await api('POST', '/desktop/items', { id, status: 'backlog', note: 'old note', review: soon })
+      const st = readState(); st.items[id].review -= 14 * 86400000; fs.writeFileSync(STATE, JSON.stringify(st)) // the review day is now in the past
+      const server = (await api('GET', '/desktop/state')).body.items[0]
+      assert.ok(server.review_day < (await api('GET', '/desktop/state')).body.today)
+      const c = await mk({ tz: 'America/New_York' })
+      await c.until(id => window.__t.engine.by(id), id); await openAll(c)
+      assert.match(await c.ev(id => document.querySelector(`.hf-card[data-id="${id}"] .hf-st`).textContent, id), /Review overdue/)
+      await c.ev(id => window.__t.engine.beginEdit(id), id)
+      const v = await c.ev(() => document.querySelector('.hf-pop [data-f=review]').value)
+      assert.equal(v, await c.ev(d => window.__t.dayText(d), server.review_day))
+      assert.ok(!/today|,/i.test(v), 'not a display string like "Sun, Dec 6": ' + v)
+      await c.ev(() => { const i = document.querySelector('.hf-pop [data-f=note]'); i.value = 'new note'; i.dispatchEvent(new Event('input', { bubbles: true })) })
+      assert.equal(await c.ev(() => document.querySelector('.hf-pop [data-pc=ok]').disabled), false)
+      await c.ev(() => document.querySelector('.hf-pop [data-pc=ok]').click())
+      await c.until(id => window.__t.engine.by(id).note === 'new note', id)
+      const patch = (await c.calls()).filter(x => x.method === 'PATCH').at(-1)
+      assert.equal(patch.body.review, server.review_day)
+      await waitState(st => st.items[id].note === 'new note')
+      const after = readState().items[id]; assert.equal(after.note, 'new note'); assert.equal(after.review, st.items[id].review)
+      await c.close()
+    })
+
+    await step('S3 two Desktops in different zones agree which day a review falls on and whether it is due', async () => {
+      const [id] = await sessionIds(1)
+      const today = (await api('GET', '/desktop/state')).body.today
+      await api('POST', '/desktop/items', { id, status: 'backlog', note: 'n', review: today })
+      const a = await mk({ tz: 'America/Los_Angeles' }), b = await mk({ tz: 'Pacific/Auckland' })
+      for (const c of [a, b]) { await c.until(id => window.__t.engine.by(id), id); await openAll(c) }
+      const text = c => c.ev(id => document.querySelector(`.hf-card[data-id="${id}"] .hf-st`).textContent.replace(/\s+/g, ' '), id)
+      assert.equal(await text(a), await text(b)); assert.match(await text(a), /Review today/)
+      assert.equal(await a.ev(() => window.__t.engine.nRev()), 1); assert.equal(await b.ev(() => window.__t.engine.nRev()), 1)
+      await a.close(); await b.close()
+    })
+
+    // ============================================================ S4: summaries
+    await step('S4 an older snapshot with the same revision cannot overwrite a newer local summary', async () => {
+      const c = await mk()
+      await c.ev(() => {
+        const e = window.__t.engine, on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+        e.applyState(window.__state(4, [window.__mkItem('x', { summary: { text: 'Newer', msg_count: 2 }, summary_gen: 5 })], on))
+        e.applyState(window.__state(4, [window.__mkItem('x', { summary: { text: 'Older', msg_count: 2 }, summary_gen: 3 })], on)) // a read captured earlier, same rev
+      })
+      assert.equal(await c.ev(() => window.__t.engine.by('x').summary.text), 'Newer')
+      assert.equal(await c.ev(() => { const e = window.__t.engine; e.applyState(window.__state(4, [window.__mkItem('x', { summary: { text: 'Newest', msg_count: 2 }, summary_gen: 6 })], { summarizer: e.summ })); return e.by('x').summary.text }), 'Newest')
+      await c.close()
+    })
+
+    await step('S4 automatic retry follows the server\'s cooldown, not a sticky client flag', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      const on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+      await c.ev(o => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { summary_failed: true })], o)), on)
+      await sleep(150)
+      assert.equal(await c.ev(() => window.__calls.filter(x => /summarize/.test(x.path)).length), 0, 'in cooldown: no automatic call')
+      await c.ev(o => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { summary_failed: false })], o)), on) // the server's cooldown ended
+      await c.until(() => window.__calls.filter(x => /summarize/.test(x.path)).length === 1)
+      // a transport error: the next snapshot (the server's truth) replaces the local error line; no permanent exclusion
+      await c.ev(() => window.__calls.find(x => x.held).rejectWith('network down'))
+      await c.until(() => window.__t.engine.by('x') && !window.__t.engine.by('x')._summarizing)
+      assert.equal(await c.ev(() => { const e = window.__t.engine; e.applyState(window.__state(3, [window.__mkItem('x')], { summarizer: e.summ })); return !!e.by('x')._sumError }), false)
+      await c.close()
+    })
+
+    // ============================================================ N2: titles are text
+    await step('N2 markup-shaped titles render literally in the card, the toast (host and local) and the edit prompt, creating no elements or requests', async () => {
+      const title = 'Compare <draft> & <img src=x onerror="window.__pwn=1"> revisions'
+      for (const host of [true, false]) {
+        const c = await mk({ noHostNotify: !host })
+        await c.ev(t => { window.__pwn = 0; window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { title: t, note: 'n <b>bold</b>', status: 'waiting', summary: { text: 'S <i>it</i>', msg_count: 2 } })], { summarizer: { enabled: true } })) }, title)
+        await openAll(c)
+        const n0 = (await c.calls()).length
+        await c.ev(t => window.__t.engine.toast('Moved \u00b7 ' + t + ' <u>x</u>', []), title)
+        const toast = await c.ev(() => window.__notes.length ? window.__notes.at(-1).message : (document.querySelector('.hf-toast') || {}).textContent)
+        await c.ev(() => window.__t.engine.beginEdit('x'))
+        await sleep(100)
+        const r = await c.ev(t => ({
+          card: document.querySelector('.hf-card .hf-ct').textContent, forLine: document.querySelector('.hf-pop .for').textContent,
+          imgs: document.querySelectorAll('img').length, u: document.querySelectorAll('u,b,i').length, pwn: window.__pwn
+        }), title)
+        r.toast = toast
+        assert.equal(r.card, title); assert.ok(r.forLine.includes('<draft> & <img'), r.forLine)
+        assert.equal(r.toast, 'Moved \u00b7 ' + title + ' <u>x</u>', 'toast text is literal (host=' + host + ')')
+        assert.equal(r.imgs, 0); assert.equal(r.u, 0); assert.equal(r.pwn, 0)
+        assert.equal((await c.calls()).length, n0, 'no extra requests')
+        await c.close()
+      }
+    })
+
+    // ============================================================ B2: the UI when summaries are off / on
+    await step('B2 summaries off: one header note, no summary line on any card, no summary request, no menu entry', async () => {
+      const ids = await sessionIds(3)
+      for (const id of ids) await api('POST', '/desktop/items', { id })
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready' && window.__t.engine.items.length === 3)
+      await sleep(400)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-note[data-note=summaries]').length), 1)
+      assert.equal(await c.ev(() => document.querySelector('.hf-note[data-note=summaries]').textContent), 'Summaries off \u00b7 Turn on in settings')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-sum').length), 0)
+      assert.equal((await c.calls()).filter(x => /summarize/.test(x.path)).length, 0)
+      await c.ev(id => { window.__t.engine.openMenu(id, { left: 5, right: 9, top: 5, bottom: 9, width: 4, height: 4 }, null) }, ids[0])
+      assert.equal(await c.ev(() => /summary/i.test(document.querySelector('.hf-menu').textContent)), false)
+      await c.close()
+    })
+
+    await step('B2 summaries on: no header note, summaries appear, and the plugin only asks the server', async () => {
+      summariesOn()
+      const ids = await sessionIds(2)
+      for (const id of ids) await api('POST', '/desktop/items', { id })
+      const c = await mk()
+      await c.until(() => document.querySelectorAll('.hf-sum').length === 2 && !/Summarizing/.test(document.querySelector('.hf-scroll').textContent), null, 20000)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-note[data-note=summaries]').length), 0)
+      assert.ok((await c.calls()).some(x => /summarize/.test(x.path)))
+      await c.close()
+    })
+
+    await step('B2 a card whose chat history is unavailable says so once, in the header, and is not shown as deleted', async () => {
+      const c = await mk()
+      await c.ev(() => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { title: '(chat history unavailable)', meta_unavailable: true })], { sessions_ok: false })))
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-note[data-note=history]').length), 1)
+      assert.equal(await c.ev(() => /no longer exists|Deleted from Sessions/.test(document.querySelector('.hf-scroll').textContent)), false)
+      await c.close()
+    })
+
+
+    // ============================================================ R1: scope belongs to the event, the registration and the picker object
+    await step('R1 a picker search typed under A never reaches B: type, switch, reopen before the debounce fires', async () => {
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { const e = window.__t.engine; e.openPicker(document.querySelector('.hf-head [data-pick]')); const i = document.querySelector('.hf-pick [data-q]'); i.value = 'zz-draft-from-A'; i.dispatchEvent(new Event('input', { bubbles: true })) })
+      await c.switchProfile('B')
+      await c.ev(() => { const e = window.__t.engine; e.openPicker(document.querySelector('.hf-head [data-pick]')) })
+      await sleep(500)
+      const sess = (await c.calls()).filter(x => /\/desktop\/sessions/.test(x.path))
+      assert.ok(sess.length >= 2 && !sess.some(x => /zz-draft/.test(x.path)), 'A\'s draft was never sent: ' + JSON.stringify(sess.map(x => x.path + ' ' + x.scope)))
+      assert.equal(sess.at(-1).scope.split('|')[0], 'B')
+      assert.equal(await c.ev(() => document.querySelector('.hf-pick [data-q]').value), '', 'B\'s picker starts empty')
+      await c.close()
+    })
+
+    await step('R1 a pending picker timer is cancelled when the picker closes (no read, no page error)', async () => {
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { const e = window.__t.engine; e.openPicker(document.querySelector('.hf-head [data-pick]')); const i = document.querySelector('.hf-pick [data-q]'); i.value = 'zz-late'; i.dispatchEvent(new Event('input', { bubbles: true })) })
+      const n = (await c.calls()).length
+      await c.switchProfile('B'); await sleep(450)
+      const after = (await c.calls()).slice(n).filter(x => /\/desktop\/sessions/.test(x.path))
+      assert.deepEqual(after, [], 'nothing was read for the closed picker: ' + JSON.stringify(after))
+      const c2 = await mk()
+      await c2.until(() => window.__t.engine.status === 'ready')
+      await c2.ev(() => { const e = window.__t.engine; e.openPicker(document.querySelector('.hf-head [data-pick]')); const i = document.querySelector('.hf-pick [data-q]'); i.value = 'zz-esc'; i.dispatchEvent(new Event('input', { bubbles: true })); e.closePicker() })
+      const m = (await c2.calls()).length; await sleep(450)
+      assert.equal((await c2.calls()).slice(m).filter(x => /zz-esc/.test(x.path)).length, 0, 'closing cancels the pending search')
+      assert.deepEqual([...c.errors, ...c2.errors], [], 'the cancelled timers raised no page error')
+      await c.close(); await c2.close()
+    })
+
+    await step('R1 dispose, then register again with the same scope: a write still held in the old registration\'s queue is never sent through the new one', async () => {
+      const ids = await sessionIds(2)
+      for (const id of ids) await api('POST', '/desktop/items', { id })
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.items.length === 2)
+      await c.ev(ids => { const e = window.__t.engine; e.commit(ids[0], 'waiting', { note: 'first' }, 'move'); e.commit(ids[1], 'waiting', { note: 'second' }, 'move') }, ids)
+      await c.until(() => window.__calls.filter(x => x.method !== 'GET').length === 1)
+      await c.ev(() => { window.__disposers.forEach(f => f()); window.__disposers = []; window.__plugin.register(window.__mkCtx('B')) }) // A is disposed, B registers with the very same (connection, profile, epoch)
+      await c.until(() => window.__calls.some(x => x.via === 'B'))
+      await c.ev(() => window.__calls.find(x => x.held).release())
+      await sleep(600)
+      const writes = (await c.calls()).filter(x => x.method !== 'GET')
+      assert.equal(writes.length, 1, 'only the write that had already been sent: ' + JSON.stringify(writes.map(w => w.via + ' ' + w.method + ' ' + w.path)))
+      assert.equal(readState().items[ids[1]].status, 'now', 'the queued draft never reached the server')
+      await c.close()
+    })
+
+    await step('R1 an epoch change with no nudge: clicking the old card opens nothing, and the board is reset first', async () => {
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x')])) })
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-card[data-id=x]').length), 1)
+      await c.ev(() => { window.__epoch.v++ }) // no subscription fires, no poll yet
+      await c.ev(() => document.querySelector('.hf-card[data-id=x]').click())
+      await sleep(150)
+      assert.deepEqual(await c.ev(() => window.__opened), [], 'the stale card was not opened')
+      const more = await c.ev(() => { const b = document.querySelector('.hf-card[data-id=x] [data-more]'); if (b) b.click(); return document.querySelectorAll('.hf-menu').length })
+      assert.equal(more, 0, 'no menu for a card of the old scope')
+      await c.close()
+    })
+
+    // ============================================================ B1 (review 3): an interaction started in one activation never finishes in the next
+    const dragOver = async (c, id, destSel) => { // pointer down on card `id`, past the drag threshold, hovering the destination section; nothing released
+      const card = await c.page.locator(`.hf-card[data-id=${id}]`).boundingBox(), tgt = await c.page.locator(destSel).boundingBox()
+      await c.page.mouse.move(card.x + 40, card.y + 10); await c.page.mouse.down(); await c.page.mouse.move(card.x + 50, card.y + 20, { steps: 3 })
+      await c.page.mouse.move(tgt.x + 60, tgt.y + 10, { steps: 6 })
+    }
+    await step('B1 a drag started under one activation is cancelled by an epoch-only change: release writes nothing and opens no prompt', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { title: 'Only in A' })])); const e = window.__t.engine; for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() })
+      await dragOver(c, 'x', '.hf-sec[data-sec=waiting] .hf-sech')
+      assert.equal(await c.ev(() => !!window.__t.engine.drag && window.__t.engine.drag.over && window.__t.engine.drag.over.dest), 'waiting', 'the drag is over Waiting')
+      await c.ev(() => { window.__epoch.v++ }) // only the epoch; no subscription fires and no poll has run
+      await c.page.mouse.up(); await sleep(150)
+      let s = await c.ev(() => ({ drag: !!window.__t.engine.drag, pd: !!window.__t.engine.pd, pop: !!window.__t.engine.pop, popEls: document.querySelectorAll('.hf-pop').length, clones: document.querySelectorAll('.hf-clone').length, text: document.querySelector('.hf-pop') && document.querySelector('.hf-pop').textContent }))
+      assert.deepEqual([s.drag, s.pd, s.pop, s.popEls, s.clones], [false, false, false, 0, 0], 'no drag, pointer or prompt survived: ' + JSON.stringify(s))
+      // the new activation now supplies its own card x: nothing may be waiting to write for the old drag
+      await c.ev(() => { window.__t.engine.applyState(window.__state(9, [window.__mkItem('x', { title: 'Mine in the new activation' })])) })
+      await sleep(200)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 0)
+      assert.deepEqual((await c.calls()).filter(x => x.method !== 'GET'), [], 'no write was issued')
+      assert.match(await c.ev(() => document.querySelector('.hf-layer[role=status]').textContent), /Focus switched profile; nothing was changed/)
+      await c.close()
+    })
+
+    await step('B1 a pointer held down, or a pending long-press timer, under one activation cannot start a drag in the next', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x')])); const e = window.__t.engine; for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() })
+      const card = await c.page.locator('.hf-card[data-id=x]').boundingBox()
+      await c.page.mouse.move(card.x + 40, card.y + 10); await c.page.mouse.down() // pointer down, not dragging yet
+      await c.ev(() => { window.__epoch.v++ })
+      await c.page.mouse.move(card.x + 60, card.y + 30, { steps: 4 }); await sleep(80)
+      assert.deepEqual(await c.ev(() => ({ drag: !!window.__t.engine.drag, pd: !!window.__t.engine.pd, clones: document.querySelectorAll('.hf-clone').length })), { drag: false, pd: false, clones: 0 }, 'the held pointer was cleared by the scope change')
+      await c.page.mouse.up()
+      // a touch long-press whose 200 ms timer is still pending when the epoch changes
+      await c.ev(() => { window.__t.engine.applyState(window.__state(4, [window.__mkItem('x')])); const el = document.querySelector('.hf-card[data-id=x]'); const r = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: r.left + 40, clientY: r.top + 10, button: 0 })) })
+      assert.equal(await c.ev(() => !!window.__t.engine.pd), true, 'the long-press is pending')
+      await c.ev(() => { window.__epoch.v++ })
+      await sleep(400)
+      assert.deepEqual(await c.ev(() => ({ drag: !!window.__t.engine.drag, pd: !!window.__t.engine.pd, clones: document.querySelectorAll('.hf-clone').length })), { drag: false, pd: false, clones: 0 }, 'the timer started nothing')
+      assert.deepEqual(c.errors, [], 'no page error')
+      assert.deepEqual((await c.calls()).filter(x => x.method !== 'GET'), [])
+      await c.close()
+    })
+
+    await step('B1 a scope change closes an open prompt, menu and picker, discards the draft, and says nothing was changed; the old prompt cannot submit', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { title: 'Only in A' })])); window.__t.engine.beginMove('x', 'waiting') })
+      await c.ev(() => { const i = document.querySelector('.hf-pop [data-f=note]'); i.value = 'draft from A'; i.dispatchEvent(new Event('input', { bubbles: true })); window.__oldPrompt = document.querySelector('.hf-pop') })
+      await c.ev(() => { window.__epoch.v++ })
+      await c.ev(() => { window.__t.engine.syncScope() }); await sleep(100) // the nudge
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop,.hf-menu,.hf-pick').length), 0)
+      assert.match(await c.ev(() => document.querySelector('.hf-layer[role=status]').textContent), /Focus switched profile; nothing was changed/)
+      await c.ev(() => { window.__t.engine.applyState(window.__state(9, [window.__mkItem('x', { title: 'Mine' })])) }) // the new activation has its own card x
+      await c.ev(() => { const p = window.__oldPrompt, b = p.querySelector('[data-pc=ok]'); b.disabled = false; b.click(); p.querySelector('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) }) // submit the dead prompt, by button and by Enter
+      await sleep(200)
+      assert.deepEqual((await c.calls()).filter(x => x.method !== 'GET'), [], 'the old prompt submitted nothing')
+      await c.close()
+    })
+
+    await step('B1 palette commands read the SDK\'s live focused chat and scope at run time: a stale pane focus adds nothing; a live same-id focus adds once, under the new scope', async () => {
+      const [sid] = await sessionIds(1)
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      const run = id => c.ev(id => window.__registered.find(r => r.area === 'palette' && r.data.id === id).data.run(), id)
+      // the pane cached focus on the chat in A; the SDK then cleared it and the profile switched to B
+      await c.ev(sid => { window.__sdk.host.state.focusedStoredSessionId.set(sid); window.__t.engine.setFocused(sid) }, sid)
+      await c.ev(() => window.__sdk.host.state.focusedStoredSessionId.set(null))
+      await c.switchProfile('B')
+      await run('hermes-focus.add'); await run('hermes-focus.move'); await sleep(500)
+      assert.deepEqual((await c.calls()).filter(x => x.method !== 'GET'), [], 'no write for the stale chat')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu,.hf-pop').length), 0)
+      assert.ok((await c.notes()).some(n => /Open a chat first/.test(n.message)))
+      // control: the SDK really is focused on the same id in B
+      await c.setFocus(sid, { connectionId: 'local', profile: 'B' })
+      await run('hermes-focus.add'); await c.until(() => window.__calls.some(x => x.method === 'POST'))
+      const posts = (await c.calls()).filter(x => x.method === 'POST')
+      assert.equal(posts.length, 1); assert.equal(posts[0].body.id, sid); assert.equal(posts[0].scope.split('|')[0], 'B')
+      await c.close()
+    })
+
+    // ============================================================ S1 (review 3): a refresh belongs to the activation that started it
+    for (const first of ['A', 'B']) {
+      await step(`S1 an old activation's read cannot settle the new activation's queued reload (${first} settles first)`, async () => {
+        const c = await mk({ hold: '(x) => x.path === "/desktop/state" || x.method !== "GET"' })
+        await c.until(() => window.__calls.length >= 1) // A's read, held
+        await c.switchProfile('B'); await c.until(() => window.__calls.length >= 2) // B's read, held
+        await c.ev(() => { window.__t.engine.applyState(window.__state(1, [window.__mkItem('x')])); window.__t.engine.commit('x', 'waiting', { note: 'mine' }, 'move') })
+        await c.until(() => window.__calls.some(x => x.method === 'PATCH'))
+        await c.ev(() => window.__calls.find(x => x.method === 'PATCH').rejectWith('409: {"error":"conflict","detail":"Focus changed somewhere else. Reloaded; try again.","rev":2}'))
+        await sleep(200) // B's forced reload is queued behind its own read
+        const settleA = () => c.ev(() => window.__calls[0].resolveWith(window.__state(7, [window.__mkItem('a-late')])))
+        const settleB = () => c.ev(() => window.__calls[1].resolveWith(window.__state(2, [window.__mkItem('x', { status: 'waiting', note: 'theirs' })])))
+        if (first === 'A') { await settleA(); await sleep(250) } else { await settleB(); await sleep(100); await settleA(); await sleep(150) }
+        const bad = () => c.notes().then(n => n.filter(x => /Couldn.t reload Focus/.test(x.message)))
+        assert.deepEqual(await bad(), [], 'B\'s own read is still in flight (or its follow-up is): no reload failure may be reported yet')
+        if (first === 'A') await settleB()
+        await c.until(() => window.__calls.filter(x => x.path === '/desktop/state').length >= 3) // the follow-up read B queued
+        await c.ev(() => window.__calls.filter(x => x.path === '/desktop/state')[2].resolveWith(window.__state(2, [window.__mkItem('x', { status: 'waiting', note: 'theirs' })])))
+        await c.until(() => document.querySelector('.hf-pop [data-f=note]') && document.querySelector('.hf-pop [data-f=note]').value === 'mine')
+        assert.deepEqual(await bad(), [])
+        assert.equal(await c.ev(() => window.__t.engine.rev), 2); assert.equal(await c.ev(() => window.__t.engine.by('a-late') || null), null)
+        await c.close()
+      })
+    }
+
+    // ============================================================ S2 (review 3): a stale summary route error cannot change the replacement board
+    await step('S2 a route error for an old incarnation\'s summary request leaves the re-added card\'s label and the header alone; a current one still turns summaries off', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      const on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+      await c.ev(o => { const e = window.__t.engine; e.applyState(window.__state(2, [window.__mkItem('x', { inc: 'inc-1', summary_gen: 1, summary: { text: 'first', msg_count: 2 } })], o)); e.summarize('x', { force: true }) }, on)
+      await c.until(() => window.__calls.some(x => /summarize/.test(x.path) && x.held))
+      await c.ev(o => window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { inc: 'inc-2', summary_gen: 1, summary: { text: 'Good label', msg_count: 2 } })], o)), on)
+      await c.ev(() => { window.__hold = x => x.path === '/desktop/state' || x.method !== 'GET' }) // the reconciliation read stays held
+      await c.ev(() => window.__calls.find(x => /summarize/.test(x.path) && x.held).rejectWith('409: {"error":"summaries_unverifiable","detail":"Summaries are off: the provider can\'t be verified.","status":409}'))
+      await sleep(250)
+      const s = await c.ev(() => ({ on: window.__t.engine.sumOn(), note: !!document.querySelector('.hf-note[data-note=summaries]'), sum: (document.querySelector('.hf-sum') || {}).textContent || '' }))
+      assert.equal(s.on, true, 'summaries are still on for the replacement board'); assert.equal(s.note, false, 'no "provider can\'t be verified" note'); assert.match(s.sum, /Good label/)
+      // control: the request that belongs to the current incarnation and snapshot does report the route. The reconciliation read stays
+      // HELD, so the header can only have changed because of this error (the fixture's normal "off" note would not match data-state).
+      await c.ev(() => { window.__hold = x => x.path === '/desktop/state' || x.method !== 'GET' })
+      await c.ev(() => { window.__t.engine.summarize('x', { force: true }) })
+      await c.until(() => window.__calls.filter(x => /summarize/.test(x.path) && x.held).length >= 1)
+      await c.ev(() => window.__calls.filter(x => /summarize/.test(x.path) && x.held).at(-1).rejectWith('409: {"error":"summaries_unverifiable","detail":"x","status":409}'))
+      await c.until(() => document.querySelector('.hf-note[data-note=summaries][data-state=unverifiable]'))
+      assert.equal(await c.ev(() => window.__t.engine.sumOn()), false)
+      await c.close()
+    })
+
+    // ============================================================ R4-B1 (review 4): the focused chat is admitted only if its owner is this board
+    const palette = (c, id) => c.ev(id => window.__registered.find(r => r.area === 'palette' && r.data.id === id).data.run(), id)
+    const writes = async c => (await c.calls()).filter(x => x.method !== 'GET')
+    const FOREIGN = /That chat belongs to another profile\. Open its profile to add it\./
+    const menuNow = c => c.ev(() => { const b = Array.from(document.querySelectorAll('.hf-menu button')).find(x => /^Now/.test(x.textContent)); if (b) b.click(); return !!b })
+    await step('R4-B1 Add this chat: a live focus owned by profile A while the board is B posts nothing, in B or anywhere', async () => {
+      const [sid] = await sessionIds(1)
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.switchProfile('B'); await c.until(() => window.__t.engine.status === 'ready' || window.__calls.length >= 2)
+      await c.setFocus(sid, { connectionId: 'local', profile: 'A' }) // tile focus moved to a chat owned by A; the active board is (local, B)
+      await palette(c, 'hermes-focus.add'); await sleep(400)
+      assert.deepEqual(await writes(c), [], 'no POST was issued')
+      assert.ok((await c.notes()).some(n => FOREIGN.test(n.message)), 'the user is told why')
+      await c.close()
+    })
+
+    await step('R4-B1 Move focused chat: a focus owned by another connection that shares the profile name opens no menu and writes nothing, even when B has a different chat with that id', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.switchProfile('B')
+      await c.ev(() => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { status: 'waiting', note: 'B waiting' })])))
+      await c.setFocus('x', { connectionId: 'another-machine', profile: 'B' })
+      await palette(c, 'hermes-focus.move'); await sleep(400)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu').length), 0, 'no menu for the collision')
+      assert.equal(await menuNow(c), false)
+      assert.deepEqual(await writes(c), [], 'no PATCH to B\'s x')
+      assert.ok((await c.notes()).some(n => FOREIGN.test(n.message)))
+      await c.close()
+    })
+
+    await step('R4-B1 an unresolved or ambiguous owner (null, or a half-shaped one) fails closed for both commands', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => window.__t.engine.applyState(window.__state(2, [window.__mkItem('x', { status: 'waiting', note: 'mine' })])))
+      for (const owner of [null, { connectionId: 'local' }, { profile: 'A' }, { connectionId: '', profile: 'A' }, { connectionId: 'local', profile: '' }]) {
+        await c.setFocus('x', owner)
+        await palette(c, 'hermes-focus.add'); await palette(c, 'hermes-focus.move'); await sleep(150)
+        assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu,.hf-pop').length), 0, JSON.stringify(owner))
+      }
+      assert.deepEqual(await writes(c), [])
+      await c.ev(() => { delete window.__sdk.host.state.focusedSessionOwner }) // a Desktop that does not publish the owner at all
+      await palette(c, 'hermes-focus.add'); await palette(c, 'hermes-focus.move'); await sleep(150)
+      assert.deepEqual(await writes(c), []); assert.equal(await c.ev(() => document.querySelectorAll('.hf-menu,.hf-pop').length), 0)
+      await c.close()
+    })
+
+    await step('R4-B1 control: a focus whose owner is this board adds (POST once) and moves (menu, PATCH once); the admitted chat is carried through the toast action', async () => {
+      const [sid] = await sessionIds(1)
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.setFocus(sid, { connectionId: 'local', profile: 'A' })
+      await palette(c, 'hermes-focus.add'); await c.until(() => window.__calls.some(x => x.method === 'POST'))
+      const posts = (await c.calls()).filter(x => x.method === 'POST')
+      assert.equal(posts.length, 1); assert.equal(posts[0].body.id, sid); assert.equal(posts[0].scope.split('|')[0], 'A')
+      await c.ev(sid => window.__calls.filter(x => x.held).forEach(x => x.resolveWith({ rev: 4, op: 'opAdd', item: window.__mkItem(sid) })), sid) // the add is acknowledged, so the write queue is free
+      await sleep(150)
+      // move: x is Waiting here and the focus is on x with the right owner
+      await c.ev(() => { window.__t.engine.applyState(window.__state(5, [window.__mkItem('x', { status: 'waiting', note: 'mine' })])) })
+      await c.setFocus('x', { connectionId: 'local', profile: 'A' })
+      await palette(c, 'hermes-focus.move'); await c.until(() => document.querySelector('.hf-menu'))
+      assert.equal(await menuNow(c), true)
+      await c.until(() => window.__calls.some(x => x.method === 'PATCH'))
+      const patches = (await c.calls()).filter(x => x.method === 'PATCH')
+      assert.equal(patches.length, 1); assert.equal(patches[0].path, '/desktop/items/x'); assert.equal(patches[0].body.status, 'now')
+      // the toast's \"Move\" button keeps the chat that was admitted, even if the live focus has moved on to somebody else's chat since
+      await c.ev(() => { window.__t.engine.applyState(window.__state(9, [window.__mkItem('x', { status: 'waiting', note: 'mine' }), window.__mkItem('y')])) })
+      await c.setFocus('x', { connectionId: 'local', profile: 'A' })
+      await palette(c, 'hermes-focus.add'); await sleep(200)
+      await c.setFocus('y', { connectionId: 'another-machine', profile: 'A' })
+      assert.equal(await c.ev(() => { const n = window.__notes[window.__notes.length - 1]; if (n && n.action) n.action.onClick(); return !!(n && n.action) }), true)
+      await c.until(() => document.querySelector('.hf-menu'))
+      assert.equal(await c.ev(() => window.__t.engine.menuFor.id), 'x', 'the menu is for the admitted chat')
+      await c.close()
+    })
+
+    // ============================================================ R4-S2 (review 4): an obsolete route refusal announces nothing
+    await step('R4-S2 a refusal for a request that began under an older route snapshot of the same card is discarded: no error, no backoff, no route announcement', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      const on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+      await c.ev(o => { const e = window.__t.engine; e.applyState(window.__state(2, [window.__mkItem('x', { inc: 'inc-1', summary_gen: 1, summary: null })], o)); e.summarize('x', { force: true }) }, on)
+      await c.until(() => window.__calls.some(x => /summarize/.test(x.path) && x.held))
+      await c.ev(o => window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { inc: 'inc-1', summary_gen: 1, summary: null })], o)), on) // a newer verified snapshot, SAME incarnation
+      await c.ev(() => { window.__hold = x => x.path === '/desktop/state' || x.method !== 'GET' }) // the reconciliation read stays held
+      await c.ev(() => window.__calls.find(x => /summarize/.test(x.path) && x.held).rejectWith('409: {"error":"summaries_unverifiable","detail":"Summaries are off: the provider cannot be verified.","status":409}'))
+      await sleep(300)
+      const s = await c.ev(() => { const it = window.__t.engine.by('x'); return { on: window.__t.engine.sumOn(), err: !!it._sumError, back: it._sumBackoff || 0, busy: !!it._summarizing, said: document.querySelector('.hf-layer[role=status]').textContent, note: !!document.querySelector('.hf-note[data-state=unverifiable]') } })
+      assert.deepEqual([s.on, s.err, s.back, s.busy, s.note], [true, false, 0, false, false], JSON.stringify(s))
+      assert.doesNotMatch(s.said, /Summaries are off|Couldn.t summarize/, 'nothing was announced')
+      await c.close()
+    })
+
+    // ============================================================ R4-N1 (review 4): follow-up waiters do not outlive their activation
+    for (const how of ['a scope change', 'disposal']) {
+      await step(`R4-N1 a queued refresh(true) is settled (false) by ${how} while its follow-up read is still held`, async () => {
+        const c = await mk({ hold: '() => true' })
+        await c.until(() => window.__calls.length >= 1) // A's first read, held
+        await c.ev(() => { window.__res = []; window.__t.engine.refresh(true).then(v => window.__res.push(v)) }) // queued behind it
+        await c.ev(() => window.__calls[0].resolveWith(window.__state(1, [window.__mkItem('a1')]))) // the first read settles: A's follow-up starts
+        await c.until(() => window.__calls.filter(x => x.path === '/desktop/state').length >= 2) // the follow-up, held
+        await sleep(100)
+        assert.deepEqual(await c.ev(() => window.__res), [], 'still waiting for the follow-up')
+        if (how === 'disposal') await c.ev(() => { window.__disposers.forEach(f => f()) }); else await c.switchProfile('B')
+        await sleep(150)
+        assert.deepEqual(await c.ev(() => window.__res), [false], 'the waiter was settled without anyone releasing the old follow-up')
+        await c.ev(() => window.__calls[1].resolveWith(window.__state(5, [window.__mkItem('late')])))
+        await sleep(100)
+        assert.deepEqual(await c.ev(() => window.__res), [false], 'and only once')
+        await c.close()
+      })
+    }
+
+    // ============================================================ R4-N2 (review 4): the menu, the picker and a detached same-id prompt, each on their own
+    for (const kind of ['menu', 'picker']) {
+      await step(`R4-N2 a scope change closes an open ${kind} on its own, announces the discard and writes nothing`, async () => {
+        const c = await mk({ hold: '(x) => x.method !== "GET"' })
+        await c.until(() => window.__t.engine.status === 'ready')
+        await c.ev(() => window.__t.engine.applyState(window.__state(3, [window.__mkItem('x')])))
+        if (kind === 'menu') await c.ev(() => window.__t.engine.openMenu('x', { left: 10, right: 20, top: 10, bottom: 20, width: 10, height: 10 }, null))
+        else await c.ev(() => window.__t.engine.openPicker(document.querySelector('.hf-head [data-pick]')))
+        assert.equal(await c.ev(k => document.querySelectorAll(k === 'menu' ? '.hf-menu' : '.hf-pick').length, kind), 1, 'it is open')
+        await c.ev(() => { window.__epoch.v++ }); await c.ev(() => { window.__t.engine.syncScope() }); await sleep(100)
+        assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop,.hf-menu,.hf-pick').length), 0)
+        assert.match(await c.ev(() => document.querySelector('.hf-layer[role=status]').textContent), /Focus switched profile; nothing was changed/)
+        assert.deepEqual(await writes(c), [])
+        await c.close()
+      })
+    }
+
+    await step('R4-N2 Enter on a detached prompt from A is inert while a new prompt for the same chat id is open in B', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__t.engine.applyState(window.__state(3, [window.__mkItem('x')])); window.__t.engine.beginMove('x', 'waiting') })
+      await c.ev(() => { const i = document.querySelector('.hf-pop [data-f=note]'); i.value = 'draft from A'; i.dispatchEvent(new Event('input', { bubbles: true })); window.__oldInput = i })
+      await c.ev(() => { window.__epoch.v++ }); await c.ev(() => { window.__t.engine.syncScope() })
+      await c.ev(() => { window.__t.engine.applyState(window.__state(9, [window.__mkItem('x', { title: 'Mine in B' })])); window.__t.engine.beginMove('x', 'waiting') }) // a NEW prompt for the same id
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 1)
+      await c.ev(() => window.__oldInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+      await sleep(250)
+      assert.deepEqual(await writes(c), [], 'the detached A prompt wrote nothing to B')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-pop').length), 1, 'B\'s own prompt is still open and untouched')
+      await c.close()
+    })
+
+    // ============================================================ F2: opening a chat means it hydrated
+    await step('F2 a return marker is cleared only after the chat finished loading: a host that navigates and then fails to hydrate keeps it', async () => {
+      const c = await mk({ hold: '(x) => x.method !== "GET"' })
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__openResult = 'nohydrate'; window.__t.engine.applyState(window.__state(4, [window.__mkItem('x', { returned_at: 1_700_000_000_000 })])) })
+      await c.ev(() => window.__t.engine.openChat('x'))
+      await sleep(400)
+      assert.deepEqual(await c.ev(() => window.__openOpts), [{ awaitHydration: true }], 'the plugin asked the host to wait for the transcript')
+      assert.equal((await c.calls()).filter(x => /dismiss-return/.test(x.path)).length, 0, 'no dismissal after a failed hydration')
+      assert.equal(await c.ev(() => window.__t.engine.by('x').returned_at), 1_700_000_000_000)
+      assert.ok((await c.notes()).some(n => /Couldn.t open that chat/.test(n.message)))
+      await c.close()
+    })
+
+    // ============================================================ F3: a conflict waits for a fresh board
+    for (const kind of ['move', 'delete']) {
+      await step(`F3 a ${kind} that hits a conflict while a poll is in flight offers Retry only after a read that started afterwards was applied`, async () => {
+        const c = await mk({ hold: '() => true' })
+        await c.until(() => window.__calls.length >= 1)
+        await c.ev(() => window.__calls[0].resolveWith(window.__state(1, [window.__mkItem('x')])))
+        await c.until(() => window.__t.engine.status === 'ready')
+        await c.ev(() => { window.__t.engine.refresh() }) // a poll: held, captured at revision 1
+        await c.until(() => window.__calls.filter(x => x.path === '/desktop/state').length >= 2)
+        await c.ev(k => { const e = window.__t.engine; if (k === 'move') e.commit('x', 'waiting', { note: 'mine' }, 'move'); else e.markDone('x') }, kind)
+        await c.until(() => window.__calls.some(x => x.method !== 'GET'))
+        await c.ev(() => window.__calls.find(x => x.method !== 'GET').rejectWith('409: {"error":"conflict","detail":"Focus changed somewhere else. Reloaded; try again.","rev":2}'))
+        await sleep(250)
+        const offered = () => c.ev(() => ({ pop: document.querySelectorAll('.hf-pop').length, retry: window.__notes.filter(n => n.action && n.action.label === 'Retry' || n.action === 'Retry').length }))
+        assert.deepEqual(await offered(), { pop: 0, retry: 0 }, 'nothing offered while the board is stale')
+        await c.ev(() => window.__calls.filter(x => x.path === '/desktop/state')[1].resolveWith(window.__state(1, [window.__mkItem('x')]))) // the old poll lands
+        await c.until(() => window.__calls.filter(x => x.path === '/desktop/state').length >= 3) // the read that started after the conflict
+        await sleep(200)
+        assert.deepEqual(await offered(), { pop: 0, retry: 0 }, 'the old poll was not enough')
+        await c.ev(() => window.__calls.filter(x => x.path === '/desktop/state')[2].resolveWith(window.__state(2, [window.__mkItem('x', { status: 'waiting', note: 'theirs' })])))
+        await c.until(() => window.__t.engine.by('x') && window.__t.engine.by('x').note === 'theirs')
+        if (kind === 'move') {
+          await c.until(() => document.querySelector('.hf-pop [data-f=note]') && document.querySelector('.hf-pop [data-f=note]').value === 'mine')
+        } else {
+          await c.until(() => window.__notes.some(n => n.action && n.action.label === 'Retry'))
+        }
+        await c.close()
+      })
+    }
+
+    // ============================================================ F5: a late summary reply belongs to the card incarnation that asked
+    await step('F5 a late summary reply (success or failure) from an old incarnation never touches the re-added card', async () => {
+      for (const outcome of ['reply', 'error']) {
+        const c = await mk({ hold: '(x) => x.method !== "GET"' })
+        await c.until(() => window.__t.engine.status === 'ready')
+        const on = { summarizer: { enabled: true, state: 'on', provider: 'p', model: 'm', reason: null } }
+        await c.ev(o => { const e = window.__t.engine; e.applyState(window.__state(2, [window.__mkItem('x', { inc: 'inc-1', summary_gen: 1, summary: { text: 'first', msg_count: 2 } })], o)); e.summarize('x', { force: true }) }, on)
+        await c.until(() => window.__calls.some(x => /summarize/.test(x.path) && x.held))
+        await c.ev(o => window.__t.engine.applyState(window.__state(3, [window.__mkItem('x', { inc: 'inc-2', summary_gen: 1, summary: null })], o)), on) // the same id, re-added
+        await sleep(150)
+        await c.ev(out => { const first = window.__calls.find(x => /summarize/.test(x.path) && x.held); if (out === 'reply') first.resolveWith({ summary: { text: 'OLD INCARNATION REPLY', msg_count: 2 }, summary_gen: 2, cached: false }); else first.rejectWith('502: {"error":"summarize_failed","detail":"no"}') }, outcome)
+        await sleep(300)
+        const s = await c.ev(() => { const it = window.__t.engine.by('x'); return { inc: it.inc, sum: it.summary && it.summary.text, err: !!it._sumError, back: it._sumBackoff || 0 } })
+        assert.equal(s.inc, 'inc-2'); assert.notEqual(s.sum, 'OLD INCARNATION REPLY', outcome); assert.equal(s.err, false, outcome + ': no error flag from the old card'); assert.equal(s.back, 0, outcome + ': no backoff from the old card')
+        await c.close()
+      }
+    })
+
+    // ============================================================ F9: a Desktop that cannot fence scopes says so
+    await step('F9 without the activation-epoch hook the pane explains it needs a newer Desktop (no crash, no engine)', async () => {
+      const c = await mk({ noEpochHook: true })
+      const r = await c.ev(() => {
+        const pane = window.__registered.find(x => x.id === 'pane'); const el = pane.render(); const out = el.t(el.p)
+        const text = JSON.stringify(out)
+        return { text, engine: !!window.__t.engine, palette: window.__registered.filter(x => x.area === 'palette').length, row: window.__registered.filter(x => x.area === 'row').length }
+      })
+      assert.match(r.text, /Needs a newer Hermes Desktop/); assert.equal(r.engine, false); assert.equal(r.palette, 0); assert.equal(r.row, 0)
+      await c.close()
+    })
+
+    // ============================================================ R2: the header when the provider cannot be verified
+    await step('R2 a provider that cannot be verified: one header note "Summaries off: provider can\'t be verified", no summaries, no request', async () => {
+      const c = await mk()
+      await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => window.__t.engine.applyState(window.__state(6, [window.__mkItem('x')], { summarizer: { enabled: false, state: 'unverifiable', provider: 'main', model: 'm', reason: 'x' } })))
+      assert.equal(await c.ev(() => document.querySelector('.hf-note[data-note=summaries]').textContent), 'Summaries off: provider can\u2019t be verified')
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-sum').length), 0)
+      await sleep(200)
+      assert.equal((await c.calls()).filter(x => /summarize/.test(x.path)).length, 0)
+      await c.close()
+    })
+
+    // ============================================================ package guard
+    await step('no page error was raised in any test page', async () => { assert.deepEqual(ALL_ERRORS, []) })
+  } catch (e) { console.log('FATAL', e && e.stack || e) }
+  await browser.close(); be.proc.kill()
+  const pass = results.filter(r => r.pass).length
+  console.log(`SUMMARY renderer: ${pass}/${results.length} cases passed (expected ${EXPECTED})`)
+  process.exitCode = results.length === EXPECTED && pass === EXPECTED ? 0 : 1
+})()

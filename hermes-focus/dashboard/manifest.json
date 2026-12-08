@@ -1,0 +1,10 @@
+{
+  "name": "hermes-focus",
+  "label": "Focus",
+  "description": "Triage chat sessions into Now, Waiting, Snoozed and Backlog.",
+  "icon": "Target",
+  "version": "0.1.0",
+  "tab": { "path": "/hermes-focus", "hidden": true },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}
