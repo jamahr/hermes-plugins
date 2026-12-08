@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, Button, EmptyState, SandboxedFrame, useQuery, useGatewayActivationEpoch, useValue } from '@hermes/plugin-sdk'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 // BASE must not collide with a core route (/artifacts is the built-in Artifacts page): the desktop silently drops
@@ -48,13 +48,42 @@ function setNavPref(key, value) {
 const muted = 'text-(--ui-text-tertiary)'
 const errorText = e => e?.message || String(e)
 const dataUrl = html => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
-function docUrl(doc) {
+// SandboxedFrame takes only a data:/http(s): src (no srcdoc, no blob:), and Chromium refuses to navigate to a URL
+// over 2 MiB, which leaves the frame blank: a page with a few inlined images got there. Percent-encoding makes the URL
+// longer than the HTML. Past DATA_URL_MAX the frame loads a small shell and the host sends it the document over
+// postMessage; the shell writes it into itself. Same opaque-origin sandbox, same meta CSP.
+const DATA_URL_MAX = 1500000 // chars; Chromium's limit is 2097152
+const SHELL = `<!doctype html><meta charset="utf-8"><body><script>(()=>{let done=false,tries=0;
+function hello(){if(done)return;if(tries++>40){document.body.textContent='This page could not be loaded. Go back and open it again.';return}parent.postMessage({type:'hermes-doc-ready'},'*');setTimeout(hello,500)}
+addEventListener('message',e=>{const d=e.data;if(done||e.source!==parent||!d||d.type!=='hermes-doc'||typeof d.html!=='string')return;done=true;document.open();document.write(d.html);document.close()});
+hello()})()<\/script>`
+let shellSeq = 0
+function docHtml(doc) {
   // CSP's sandbox directive is enforced by SandboxedFrame; network restrictions
   // must be repeated as a meta policy because data: documents have no headers.
   const policy = (doc.csp || '').split(';').filter(x => !/^\s*sandbox\b/i.test(x)).join(';').trim()
-  if (!policy) return dataUrl(doc.html)
+  if (!policy) return doc.html
   const safe = policy.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-  return dataUrl(`<meta http-equiv="Content-Security-Policy" content="${safe}">${doc.html}`)
+  return `<meta http-equiv="Content-Security-Policy" content="${safe}">${doc.html}`
+}
+// -> { src, html }: html is null when the document fits in src, else src is the shell and html is what to send it.
+function frameDoc(doc) {
+  const html = docHtml(doc), url = dataUrl(html)
+  return url.length <= DATA_URL_MAX ? { src: url, html: null } : { src: dataUrl(`${SHELL}<!--${++shellSeq}-->`), html }
+}
+function DocFrame({ doc, title, className }) {
+  const frame = useRef(null)
+  const built = useMemo(() => frameDoc(doc), [doc.html, doc.csp])
+  useEffect(() => {
+    if (!built.html) return undefined
+    const onMsg = e => {
+      if (!frame.current || e.source !== frame.current.contentWindow || !e.data || e.data.type !== 'hermes-doc-ready') return
+      e.source.postMessage({ type: 'hermes-doc', html: built.html }, '*')
+    }
+    window.addEventListener('message', onMsg)
+    return () => window.removeEventListener('message', onMsg)
+  }, [built])
+  return jsx(SandboxedFrame, { ref: frame, src: built.src, title, sandbox: 'allow-scripts', className })
 }
 function age(t) {
   const d = new Date(t); if (!t || isNaN(+d)) return 'unknown'
@@ -120,7 +149,7 @@ function Artifact({ id }) {
   const open = () => ctx.os.openExternal(item.data.viewer_url)
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
     jsxs('header', { className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) p-3', children: [jsx(Button, { onClick: () => go(), children: 'Back' }), jsx('strong', { children: item.data.title }), jsx('span', { className: `${muted} text-xs`, children: `Edited ${age(item.data.updated_at)} · v${doc.data.version}` }), jsx('span', { className: 'ml-auto' }), jsx(Button, { title: 'Comments open in the web viewer', onClick: open, children: 'Comment' }), jsx(Button, { onClick: open, children: 'Open in web' })] }),
-    jsx(SandboxedFrame, { src: docUrl(doc.data), title: item.data.title, sandbox: 'allow-scripts', className: 'min-h-0 w-full flex-1 border-0' })
+    jsx(DocFrame, { doc: doc.data, title: item.data.title, className: 'min-h-0 w-full flex-1 border-0' })
   ] })
 }
 function Space({ id }) {
@@ -134,7 +163,7 @@ function Space({ id }) {
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
     jsxs('header', { className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) p-3', children: [jsx(Button, { onClick: () => go(), children: 'Back' }), jsx('strong', { children: title }), jsx('span', { className: 'ml-auto' }), jsx(Button, { onClick: () => ctx.os.openExternal(`${spaces.data.hub_url}#/s/${enc(id)}`), children: 'Open in web' })] }),
     jsx('p', { className: `${muted} px-3 py-1 text-xs`, children: 'Ask and Approve are available in the web viewer and the Spaces plugin.' }),
-    doc.data && jsx(SandboxedFrame, { src: docUrl(doc.data), title, sandbox: 'allow-scripts', className: 'min-h-0 w-full flex-1 border-0' })
+    doc.data && jsx(DocFrame, { doc: doc.data, title, className: 'min-h-0 w-full flex-1 border-0' })
   ] })
 }
 export default {

@@ -14,7 +14,7 @@ import stat
 import time
 from pathlib import Path
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 PLUGIN_ID = "artifact-hub"
 MAX_HTML = 16 * 1024 * 1024
 DEFAULT_BASE = "https://dashboard.example.com"

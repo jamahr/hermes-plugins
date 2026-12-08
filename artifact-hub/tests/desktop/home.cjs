@@ -17,7 +17,7 @@ const sdk = {
   ROUTES_AREA:'routes', SIDEBAR_NAV_AREA:'sidebar.nav', PALETTE_AREA:'palette', Button:button, EmptyState:empty, SandboxedFrame:frame,
   useQuery({queryFn,enabled=true}) { if (!enabled) return {}; const value=queryFn(); return {data:value} },
   useGatewayActivationEpoch:()=>0, useValue:x=>x,
-  useEffect:()=>{},useState:init=>[typeof init === 'function'?init():init,()=>{}], jsx:make,jsxs:make,
+  useEffect:()=>{},useMemo:f=>f(),useRef:v=>({current:v}),useState:init=>[typeof init === 'function'?init():init,()=>{}], jsx:make,jsxs:make,
   window:{location,addEventListener(){},removeEventListener(){}}, document:{documentElement:{classList:{contains:()=>false}}},
   sdk:{SIDEBAR_NAV_PREFS_AREA:'sidebarNav.prefs'}, URLSearchParams,encodeURIComponent,Date,console
 }

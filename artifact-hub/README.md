@@ -46,4 +46,6 @@ PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/spaces
 PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/security
 ```
 
+Desktop half: `node tests/desktop/home.cjs`, `node tests/desktop/nav.cjs`, and `node tests/desktop/bigdoc.cjs` (a 3 MB page renders in headless Chromium through the SDK's real `SandboxedFrame`; it needs the Hermes desktop source and its `node_modules`, see the file header). Chromium refuses a `data:` URL over 2 MiB, so a large page loads a small shell and the desktop sends it the document over `postMessage`.
+
 The browser-driven tests skip themselves unless their tools are present. Optional environment variables: `NODE_BIN` (node binary, default `node` on `PATH`), `NODE_PATH` (a `node_modules` folder containing `playwright`), `CHROME_BIN` (a Chromium binary, default Playwright's own) and `ARTIFACT_HUB_TEST_SPACES_API` (path of a hermes-spaces `dashboard/plugin_api.py`; needed by the Spaces harness and the security browser test). Spaces tests use the synthetic Space in `tests/fixtures/sample-space`.
