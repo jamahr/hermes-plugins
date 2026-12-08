@@ -44,6 +44,8 @@ async function pass(dark, port, jobs) {
     await page.mouse.move(264, 400); await page.mouse.down(); await page.mouse.move(264 + (WIDTH - 260), 400, { steps: 8 }); await page.mouse.up(); await page.waitForTimeout(400)
     await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await page.waitForTimeout(1500)
     for (const s of ['now', 'waiting', 'snoozed', 'backlog']) { if (await page.locator(`.hf-sec[data-sec="${s}"]`).evaluate(e => e.classList.contains('closed'))) await page.locator(`.hf-sec[data-sec="${s}"] .hf-tgl`).click() }
+    // the Desktop's own unread marker on one chat (what a chat that finished in the background looks like), so the picture shows a lit dot
+    await page.evaluate(id => window.__HERMES_PLUGIN_SDK__.markSessionUnreadFinished(id), sessions.find(s => s.title === 'Quarterly budget review').id); await page.waitForTimeout(500)
     await page.mouse.move(1000, 600)
     await jobs({ page, shot, sessions })
   } finally { await browser.close(); web.proc.kill(); be.proc.kill() }

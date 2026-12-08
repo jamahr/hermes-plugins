@@ -3,13 +3,17 @@
 // from the approved prototype, inside one React component; popovers, menus, toasts and the drag ghost live on
 // <body> so the pane can never clip them. Server half: ../dashboard/plugin_api.py.
 import * as SDK from '@hermes/plugin-sdk'
-import { Fragment, useEffect, useRef, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { jsx } from 'react/jsx-runtime'
 
 const { host, PANES_AREA, PALETTE_AREA, SESSION_ROW_AREAS, useGatewayActivationEpoch, useValue } = SDK
 // Scope fencing needs the activation epoch. A Desktop SDK that does not export the hook cannot be fenced, so the pane says so
 // instead of running with an epoch that never changes.
 const SUPPORTED = typeof useGatewayActivationEpoch === 'function' && typeof SDK.gatewayActivationEpoch === 'function'
+// The status dot is the SDK's own SessionStatusDot, never a copy of it. A Desktop that does not export it simply shows cards without a dot.
+const HAS_DOT = typeof SDK.SessionStatusDot === 'function'
+// The row lead cell is the host's own (14 px grid cell), so a card's title starts on the same left edge as a Sessions row's title.
+const LEAD = typeof SDK.SIDEBAR_ROW_LEAD === 'string' && SDK.SIDEBAR_ROW_LEAD.trim() ? SDK.SIDEBAR_ROW_LEAD.trim() : 'grid size-3.5 shrink-0 place-items-center'
 
 const CSS_TEXT = String.raw`
 .hf-root,.hf-layer{font-size:13px;line-height:1.4;color:var(--ui-text-primary);--hf-pop-shadow:var(--ui-shadow-pop,0 10px 30px -6px rgba(0,0,0,.28),0 0 0 1px rgba(0,0,0,.04))}
@@ -46,7 +50,7 @@ const CSS_TEXT = String.raw`
 .hf-sec.drop-hover .hf-sech{background:transparent;color:var(--ui-accent)}
 .hf-empty{font-size:11px;color:var(--ui-text-tertiary);padding:4px 8px 8px 8px}
 .hf-sortcap{font-size:10px;color:var(--ui-text-tertiary);padding:0 8px 3px}
-.hf-card{position:relative;display:grid;grid-template-columns:12px minmax(0,1fr);gap:2px;padding:7px 4px 7px 2px;min-height:54px;border-radius:4px;background:var(--ui-bg-editor);box-shadow:inset 0 0 0 1px var(--ui-stroke-tertiary);margin:0 0 4px;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-y;-webkit-tap-highlight-color:transparent;outline:none}
+.hf-card{position:relative;display:grid;grid-template-columns:14px minmax(0,1fr);gap:0 6px;padding:7px 4px 7px 12px;min-height:54px;border-radius:4px;background:var(--ui-bg-editor);box-shadow:inset 0 0 0 1px var(--ui-stroke-tertiary);margin:0 0 4px;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-y;-webkit-tap-highlight-color:transparent;outline:none}
 .hf-card:hover{background:color-mix(in srgb,var(--ui-bg-editor) 70%,var(--ui-row-hover-background))}
 .hf-card:focus-visible{box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
 .hf-card.is-src{opacity:.38}
@@ -58,9 +62,14 @@ const CSS_TEXT = String.raw`
 .hf-card.gone{opacity:.85}
 .hf-card.pulse{animation:hf-pulse 1.2s ease-out}
 @keyframes hf-pulse{0%{background-color:color-mix(in srgb,var(--ui-accent) 18%,var(--ui-bg-editor))}100%{background-color:var(--ui-bg-editor)}}
-.hf-grip{width:12px;margin-top:1px;display:flex;align-items:flex-start;justify-content:center;padding-top:3px;color:var(--ui-text-quaternary);opacity:0;touch-action:none;cursor:grab}
-.hf-grip svg{width:8px;height:12px}
-.hf-card:hover .hf-grip,.hf-card:focus-within .hf-grip{opacity:1}
+/* the lead cell: the host's 14 px row lead holds the SDK's SessionStatusDot (moved in by the engine, see adoptDots). The drag grabber
+   replaces the dot on pointer hover only (never on keyboard focus, so the state stays visible); while dragging the source shows it too. */
+.hf-lead{position:relative;display:grid;place-items:center;width:14px;height:14px;flex:none;margin-top:2px}
+.hf-dw{display:grid;place-items:center;transition:opacity .12s}
+.hf-gb{position:absolute;inset:0;display:grid;place-items:center;color:var(--ui-text-quaternary);opacity:0;transition:opacity .12s;cursor:grab}
+.hf-gb svg{width:8px;height:12px}
+@media (hover:hover){.hf-root:not(.hf-touchy) .hf-card:hover .hf-dw{opacity:0}.hf-root:not(.hf-touchy) .hf-card:hover .hf-gb{opacity:.85}}
+.hf-card.is-drag .hf-dw{opacity:0}.hf-card.is-drag .hf-gb{opacity:.85}
 .hf-body{min-width:0;padding-right:2px}
 .hf-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px;min-height:18px}
 .hf-ct{font-size:.8125rem;font-weight:500;color:var(--ui-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3;padding-right:4px}
@@ -76,10 +85,10 @@ const CSS_TEXT = String.raw`
 .hf-sum .hf-link{all:unset;cursor:pointer;color:var(--ui-accent);text-decoration:underline;text-underline-offset:2px}
 .hf-sum .hf-link:hover{text-decoration-thickness:1.5px}
 .hf-sum .hf-link:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px;border-radius:2px}
-/* status glyphs hang in the grip gutter so the status text lines up with the title and summary */
-.hf-st{position:relative;margin-top:4px;font-size:.65rem;line-height:1.3;color:var(--ui-text-secondary)}
-.hf-st svg{position:absolute;left:-14px;top:1px;width:11px;height:11px;color:var(--ui-text-secondary)}
-.hf-st>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0}
+/* the status glyph sits in the text column, its left edge on the title's first letter; the text follows it (4 px gap) and wraps under itself */
+.hf-st{display:flex;align-items:flex-start;gap:4px;margin-top:4px;font-size:.65rem;line-height:1.3;color:var(--ui-text-secondary)}
+.hf-st svg{flex:none;margin-top:1px;width:11px;height:11px;color:var(--ui-text-secondary)}
+.hf-st>span{flex:1 1 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0}
 .hf-st .k{color:var(--ui-text-secondary)}
 .hf-st.ret svg,.hf-st.due svg{color:var(--ui-accent)}
 .hf-st.gone svg{display:none}
@@ -160,7 +169,7 @@ const CSS_TEXT = String.raw`
 .hf-clone{position:fixed;left:0;top:0;z-index:2147483300;pointer-events:none;transform-origin:0 0;opacity:.94;box-shadow:0 10px 28px rgba(30,20,70,.35);border-radius:4px;background:var(--ui-bg-editor)}
 .hf-clone .hf-card{margin:0;box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
 .hf-clone .hf-more{display:none}
-.hf-clone .hf-grip{opacity:1}
+.hf-clone .hf-gb{opacity:.85}
 body.hf-dragging,body.hf-dragging *{cursor:grabbing!important}
 .hf-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .hf-glyph{display:inline-grid;place-items:center;width:14px;height:14px;color:var(--ui-accent);flex:none}
@@ -168,12 +177,14 @@ body.hf-dragging,body.hf-dragging *{cursor:grabbing!important}
 .hf-touchy .hf-more{position:static;opacity:1;width:44px;height:44px;margin:-14px -10px -14px -2px;background:transparent}
 .hf-touchy .hf-top{grid-template-columns:minmax(0,1fr) auto}
 .hf-touchy .hf-tail{display:flex;align-items:center;height:auto}
-.hf-touchy .hf-grip{opacity:.8;width:28px;align-items:center;align-self:stretch;padding-top:0;margin:-7px 0}
-.hf-touchy .hf-card{grid-template-columns:28px minmax(0,1fr);padding-left:0}
-.hf-touchy .hf-st svg{left:-18px}
+/* touch has no hover, so the grabber cannot replace the dot: the 28 px lead stays the drag handle, with the dot on the title line and a faint grabber under it */
+.hf-touchy .hf-card{grid-template-columns:28px minmax(0,1fr);gap:0 4px;padding:7px 4px 7px 0}
+.hf-touchy .hf-lead{width:28px;height:auto;align-self:stretch;margin:-7px 0;padding:7px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;touch-action:none;cursor:grab}
+.hf-touchy .hf-dw{order:1;height:18px}
+.hf-touchy .hf-gb{order:2;position:static;opacity:.7;margin-top:auto;margin-bottom:8px;width:auto;height:auto}
 .hf-touchy .hf-sech{height:44px}
 .hf-touchy .hf-icon{width:44px;height:44px}
-@media (prefers-reduced-motion:reduce){.hf-card.pulse,.hf-skel,.hf-toast{animation:none}.hf-car{transition:none}}
+@media (prefers-reduced-motion:reduce){.hf-card.pulse,.hf-skel,.hf-toast{animation:none}.hf-car{transition:none}.hf-dw,.hf-gb{transition:none}}
 /* Focus > in the Desktop's session menu: the panel sits inside the host's own menu element, which clips overflow while closed */
 [data-hf-rm]{position:relative}
 [data-hf-rm][data-hf-rm-open]{overflow:visible!important}
@@ -336,13 +347,14 @@ function statusLine(it, now, today) {
   }
   return ''
 }
-function cardLabel(it, now, today) {
+function cardLabel(it, now, today, dot) {
   const st = !it.exists ? 'Chat no longer exists' : it.status === 'waiting' ? 'Waiting on ' + it.note : it.status === 'snoozed' ? 'Snoozed until ' + fmtW(it.until, now) : it.status === 'backlog' ? 'Backlog. ' + [it.note, it.review_day ? 'Review ' + fmtDay(it.review_day, today) : ''].filter(Boolean).join('. ') : it.returned_at != null ? 'Snooze ended' : 'Now'
-  return `${it.title}. ${st}. ${it.last_activity != null ? 'Last activity ' + fmtFull(it.last_activity) : ''}`
+  return `${it.title}. ${dot ? dot + '. ' : ''}${st}. ${it.last_activity != null ? 'Last activity ' + fmtFull(it.last_activity) : ''}`
 }
 function cardTip(it, now, today, o) {
   o = o || {}
   const L = [it.title]
+  if (o.dot) L.push(o.dot) // the state sentence the SDK dot carries (Sessions shows it as the dot's tooltip)
   if (it.summary && it.summary.text && o.sumOn) L.push(it.summary.text)
   if (it.exists) {
     if (it.status === 'waiting') L.push('Waiting on: ' + it.note)
@@ -353,6 +365,8 @@ function cardTip(it, now, today, o) {
   if (it.last_activity != null) L.push('Last activity: ' + fmtFull(it.last_activity))
   return L.join('\n')
 }
+// The lead cell (also the drag handle). ``slot`` marks where the engine puts the live SDK dot; a deleted chat gets an empty lead, so its title does not jump.
+const leadHTML = (it, slot) => `<span class="${LEAD} hf-lead"${slot ? ` data-hf-slot="${esc(it.id)}"` : ''}><span class="hf-gb" aria-hidden="true">${ic('grip')}</span></span>`
 function cardHTML(it, o) {
   o = o || {}; const now = o.now, today = o.today
   let sum
@@ -364,8 +378,8 @@ function cardHTML(it, o) {
   else if (!it.msg_count) sum = '<div class="hf-sum">No messages yet</div>'
   else sum = '<div class="hf-sum">Summarizing\u2026</div>' // queued: the background pass picks it up within a poll or two
   const st = it.exists ? statusLine(it, now, today) : '<div class="hf-st gone"><span>Deleted from Sessions \u00b7<button type="button" class="hf-link" data-rm="' + esc(it.id) + '">Remove from Focus</button></span></div>'
-  return `<div class="hf-card${o.cls ? ' ' + o.cls : ''}${o.cur ? ' cur' : ''}${it.exists ? '' : ' gone'}" role="listitem" tabindex="0" data-id="${esc(it.id)}" aria-label="${esc(cardLabel(it, now, today))}" title="${esc(cardTip(it, now, today, o))}">` +
-    `<span class="hf-grip" aria-hidden="true">${ic('grip')}</span>` +
+  return `<div class="hf-card${o.cls ? ' ' + o.cls : ''}${o.cur ? ' cur' : ''}${it.exists ? '' : ' gone'}" role="listitem" tabindex="0" data-id="${esc(it.id)}" aria-label="${esc(cardLabel(it, now, today, o.dot))}" title="${esc(cardTip(it, now, today, o))}">` +
+    leadHTML(it, o.slot) +
     `<div class="hf-body"><div class="hf-top"><span class="hf-ct">${esc(it.title)}</span>` +
     `<span class="hf-tail"><span class="hf-age" title="Last activity: ${it.last_activity != null ? esc(fmtFull(it.last_activity)) : 'unknown'}">${age(it.last_activity, now)}</span>` +
     `<button type="button" class="hf-more" data-more aria-label="Actions for ${esc(it.title)}" aria-haspopup="menu">${ic('more')}</button></span></div>` +
@@ -432,6 +446,7 @@ class Focus {
     this.ui.open = Object.assign({ now: true, waiting: false, snoozed: false, backlog: false }, this.ui.open || {})
     this._mv = e => this.onMove(e); this._up = e => this.onUp(e); this._cn = e => this.onCancelPtr(e)
     this.seenReturned = null
+    this.holder = null; this.moved = new Map(); this.dotKey = this.gen + '\u0002'; this.dotSubs = new Set(); this._ids = null; this.dmo = null
     this.touchy = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
     this.rm = new RowMenu(this)
     this.mkLayer()
@@ -467,6 +482,7 @@ class Focus {
   destroy() {
     this.dead = true; this.gen++; this.q = Promise.resolve(); this.writes = 0; this.pending = null; this.settleCycle()
     this.closeAll(true); if (this.live) this.live.remove(); this.clearToast(); this.endPd(); this.subs.clear(); if (this.rm) this.rm.stop()
+    this.parkDots(); if (this.dmo) { this.dmo.disconnect(); this.dmo = null } this.dotSubs.clear(); this.holder = null
   }
   // ---------------------------------------------------------------- store (for the sessionRow glyph)
   subscribe(fn) { this.subs.add(fn); return () => this.subs.delete(fn) }
@@ -490,8 +506,8 @@ class Focus {
   sget(k, d) { try { return this.ctx && this.ctx.storage ? this.ctx.storage.get(k, d) : (k in this.mem ? this.mem[k] : d) } catch (_) { return d } }
   sset(k, v) { try { if (this.ctx && this.ctx.storage) this.ctx.storage.set(k, v); else this.mem[k] = v } catch (_) { this.mem[k] = v } }
   // ---------------------------------------------------------------- lifecycle
-  attach(root) {
-    this.root = root; this.touchy = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  attach(root, holder) {
+    this.root = root; this.holder = holder || null; this.touchy = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
     root.addEventListener('click', e => this.onClick(e)); root.addEventListener('contextmenu', e => this.onCtx(e))
     root.addEventListener('keydown', e => this.onKey(e)); root.addEventListener('pointerdown', e => this.onDown(e))
     root.addEventListener('touchmove', e => { if (this.drag) e.preventDefault() }, { passive: false })
@@ -501,7 +517,7 @@ class Focus {
   }
   detach(root) {
     if (this.root !== root) return
-    this.closeAll(true); if (this.ro) this.ro.disconnect(); this.root = null
+    this.closeAll(true); if (this.ro) this.ro.disconnect(); this.parkDots(); this.root = null; this.holder = null
   }
   sizeClass() { if (!this.root) return; this.root.classList.toggle('wide', this.root.offsetWidth >= 320) }
   setVisible(v) { const was = this.visible; this.visible = !!v; if (this.visible && !was) this.refresh() }
@@ -587,6 +603,8 @@ class Focus {
     root.classList.toggle('hf-touchy', this.touchy); this.sizeClass(); root.dataset.hfGen = String(this.gen)
     for (let el = root, g = 0; el && g < 12; el = el.parentElement, g++) { const b = getComputedStyle(el).backgroundColor; if (b && !/^(rgba\(0, 0, 0, 0\)|transparent)$/.test(b)) { root.style.setProperty('--hf-bg', b); break } }
     const sc = root.querySelector('.hf-scroll'), top = sc ? sc.scrollTop : 0
+    this.parkDots() // the live dots go back to React's holder BEFORE the pane is rewritten, so a wipe can never take one with it
+    this._ids = []
     const act = document.activeElement, key = act && root.contains(act) ? this.focusKey(act) : null
     const now = Date.now(), n = this.items.length
     let body
@@ -598,6 +616,7 @@ class Focus {
       `<button type="button" class="hf-icon" data-pick aria-label="Add a chat to Focus" title="Add a chat to Focus" aria-haspopup="dialog">${ic('plus')}</button></div>` + this.notesHTML() +
       `<div class="hf-scroll" data-scroll role="region" aria-label="Focus">${body}</div><div class="hf-foot"><span>${this.status === 'ready' ? n + ' in Focus' : ''}</span></div>`
     const sc2 = root.querySelector('.hf-scroll'); if (sc2) sc2.scrollTop = top
+    this.setDotIds(this._ids); this._ids = null; this.adoptDots()
     if (key) { const el = this.byFocusKey(key); if (el) el.focus({ preventScroll: true }) }
     this.afterRender()
   }
@@ -634,7 +653,7 @@ class Focus {
       const g = this.ghost && this.ghost.dest === s ? this.ghostHTML(now) : ''
       const src = this.pop && this.pop.mode === 'move' ? this.pop.id : null
       h += `<div class="hf-secb" role="list" data-list="${s}" aria-label="${LABEL[s]}">${s === 'snoozed' && (cnt || g) ? '<div class="hf-sortcap">Soonest return first</div>' : ''}${g}` +
-        L.map(i => cardHTML(i, { now, today: this.todayStr(), sumOn: this.sumOn(), cur: this.isCur(i), cls: src === i.id ? 'is-src' : '' })).join('') +
+        L.map(i => { const slot = HAS_DOT && i.exists; if (slot && this._ids) this._ids.push(i.id); return cardHTML(i, { now, today: this.todayStr(), sumOn: this.sumOn(), cur: this.isCur(i), cls: src === i.id ? 'is-src' : '', slot, dot: slot ? this.dotText(i.id) : '' }) }).join('') +
         (!cnt && !g ? `<div class="hf-empty">${EMPTY[s]}</div>` : '') + '</div>'
     }
     return h + '</div>'
@@ -643,7 +662,7 @@ class Focus {
   ghostHTML(now) {
     const it = this.by(this.ghost.id) || this.ghost.item, d = this.ghost.dest; if (!it) return ''
     const txt = { now: '', waiting: '<span class="k">Waiting on \u00b7</span> <span data-gl>\u2026</span>', snoozed: 'Until <span data-gl>\u2026</span>', backlog: '<span data-gl>\u2026</span>' }[d]
-    return `<div class="hf-card ghost" data-ghost aria-hidden="true"><span class="hf-grip"></span><div class="hf-body"><div class="hf-top"><span class="hf-ct">${esc(it.title)}</span><span class="hf-tail"><span class="hf-age">${age(it.last_activity, now)}</span></span></div>${this.sumOn() ? `<div class="hf-sum">${esc((it.summary && it.summary.text) || '')}</div>` : ''}<div class="hf-st">${ic(d)}<span>${txt}</span></div></div></div>`
+    return `<div class="hf-card ghost" data-ghost aria-hidden="true"><span class="${LEAD} hf-lead"></span><div class="hf-body"><div class="hf-top"><span class="hf-ct">${esc(it.title)}</span><span class="hf-tail"><span class="hf-age">${age(it.last_activity, now)}</span></span></div>${this.sumOn() ? `<div class="hf-sum">${esc((it.summary && it.summary.text) || '')}</div>` : ''}<div class="hf-st">${ic(d)}<span>${txt}</span></div></div></div>`
   }
   retChip() { const n = this.nRet(); return n ? `<button type="button" class="hf-chip" data-jump="returned" aria-label="${n} returned. Show">${ic('ret')}${n} returned</button>` : '' }
   revChip() { const n = this.nRev(); return n ? `<button type="button" class="hf-chip" data-jump="review">${n} to review</button>` : '' }
@@ -659,6 +678,66 @@ class Focus {
     const c = card.closest('.hf-scroll'); if (!c) return
     const cr = c.getBoundingClientRect(), r = card.getBoundingClientRect()
     if (r.top < cr.top + 30 || r.bottom > cr.bottom - 10) c.scrollTop += (r.top - cr.top) - 40
+  }
+  // ---------------------------------------------------------------- status dots (slot adoption)
+  // A plugin cannot render React into the pane's HTML string (no react-dom, no portal), so the pane component (FocusPane) renders ONE real
+  // SDK <SessionStatusDot> per visible card into a hidden holder, each inside two stable wrappers (box > dw), keyed by the stored session id.
+  // After every render the engine moves each dot wrapper (dw) into its card's lead slot, and before the next rewrite of the pane it moves it
+  // back into its box. React only ever inserts, removes or reorders BOXES, and boxes never leave the holder, so React never meets a node that
+  // has moved; the dot inside keeps subscribing to the host's stores and repaints in place, with no engine work.
+  // The ids the holder should hold: the stored ids of the cards drawn now (open sections, chat still exists). A scope change starts a new
+  // generation, so every dot is rebuilt for the new scope.
+  setDotIds(ids) {
+    const key = this.gen + '\u0002' + ids.join('\u0001')
+    if (key !== this.dotKey) { this.dotKey = key; this.dotSubs.forEach(f => { try { f() } catch (_) { /* ignore */ } }) }
+  }
+  subDots = fn => { this.dotSubs.add(fn); return () => this.dotSubs.delete(fn) }
+  getDotKey = () => this.dotKey
+  boxes() { const m = new Map(); if (this.holder) for (const b of Array.from(this.holder.children)) { const id = b.getAttribute('data-hf-dotbox'); if (id != null) m.set(id, b) } return m }
+  // the dot wrapper for a stored id: wherever it is now (in a card, or parked in its box)
+  midOf(id) { const m = this.moved.get(id); if (m) return m.mid; const b = this.boxes().get(id); return b ? b.firstElementChild : null }
+  // the state sentence the dot itself carries, in the Desktop's own words (its label, or its tooltip for a draft); '' for an idle dot
+  dotText(id) {
+    const m = this.midOf(id); if (!m) return ''
+    const e = m.querySelector('[aria-label]') || m.querySelector('[title]')
+    return e ? String(e.getAttribute('aria-label') || e.getAttribute('title') || '').trim() : ''
+  }
+  // Moves every dot that sits in a card back into its box.
+  parkDots() {
+    for (const m of this.moved.values()) { try { m.box.appendChild(m.mid) } catch (_) { /* gone with its box */ } }
+    this.moved.clear()
+  }
+  // Puts each dot into the empty lead slot of its card. Safe to run any number of times (after a render, and after React commits dots).
+  adoptDots() {
+    const root = this.root, holder = this.holder; if (this.dead || !root || !holder) return
+    const boxes = this.boxes()
+    for (const [id, m] of Array.from(this.moved)) { if (boxes.get(id) !== m.box) { try { m.mid.remove() } catch (_) { /* gone */ } this.moved.delete(id) } } // React dropped (or rebuilt) the box: the dot in the card goes too
+    if (!this.dmo && typeof MutationObserver === 'function') this.dmo = new MutationObserver(recs => this.onDotMut(recs))
+    root.querySelectorAll('[data-hf-slot]').forEach(slot => {
+      if (slot.closest('.ghost')) return
+      const id = slot.getAttribute('data-hf-slot'), box = boxes.get(id); if (!box) return
+      const mid = this.moved.has(id) ? this.moved.get(id).mid : box.firstElementChild; if (!mid) return
+      if (mid.parentNode !== slot) slot.appendChild(mid)
+      this.moved.set(id, { mid, box })
+      if (this.dmo) this.dmo.observe(mid, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'title'] })
+      this.paintDot(id)
+    })
+    for (const [id, m] of Array.from(this.moved)) { if (!root.contains(m.mid)) { try { m.box.appendChild(m.mid) } catch (_) { /* gone */ } this.moved.delete(id) } } // a dot whose slot no longer exists goes home
+  }
+  onDotMut(recs) {
+    if (this.dead) return
+    const ids = new Set()
+    for (const r of recs) { const n = r.target.nodeType === 1 ? r.target : r.target.parentElement, w = n && n.closest ? n.closest('[data-hf-dotw]') : null; if (w) ids.add(w.getAttribute('data-hf-dotw')) }
+    ids.forEach(id => this.paintDot(id))
+  }
+  // The card's own spoken label and tooltip carry the state sentence (the dot is decorative to the card's own reading); updated in place, the card is not redrawn.
+  paintDot(id) {
+    const root = this.root, it = this.by(id); if (!root || !it) return
+    const card = Array.from(root.querySelectorAll('.hf-card[data-id]')).find(c => c.dataset.id === id && !c.classList.contains('ghost')); if (!card) return
+    const dot = this.dotText(id), now = Date.now(), today = this.todayStr()
+    const lab = cardLabel(it, now, today, dot), tip = cardTip(it, now, today, { sumOn: this.sumOn(), dot })
+    if (card.getAttribute('aria-label') !== lab) card.setAttribute('aria-label', lab)
+    if (card.getAttribute('title') !== tip) card.setAttribute('title', tip)
   }
   // ---------------------------------------------------------------- toast
   // The app's own notification surface (host.notify supports an action button). Falls back to a small local toast on
@@ -1254,7 +1333,7 @@ class Focus {
     const card = e.target.closest('.hf-card'); if (!card || card.classList.contains('ghost') || !this.root.contains(card)) return
     if (e.target.closest('[data-more],[data-gen],[data-rm]')) return
     if (this.pd) this.endPd()
-    const grip = !!e.target.closest('.hf-grip'), touch = e.pointerType === 'touch' || e.pointerType === 'pen'
+    const grip = !!e.target.closest('.hf-lead'), touch = e.pointerType === 'touch' || e.pointerType === 'pen'
     // ``gen`` is the scope generation the pointer went down in; every later step of this gesture (timer, move, drop) is fenced by it
     const pd = this.pd = { id: e.pointerId, x: e.clientX, y: e.clientY, card, itemId: card.dataset.id, touch, grip, started: false, t: null, gen: this.gen }
     if (touch && !grip) pd.t = setTimeout(() => { if (this.pd !== pd || !this.pdOk()) return; if (!pd.started && !pd.moved) { this.startDrag(pd.x, pd.y); if (navigator.vibrate) try { navigator.vibrate(12) } catch (_) { /* no haptics */ } } }, 200)
@@ -1288,9 +1367,10 @@ class Focus {
     pd.started = true; const card = pd.card, r = card.getBoundingClientRect()
     const cl = document.createElement('div'); cl.className = 'hf-clone hf-layer'; cl.style.width = r.width + 'px'
     cl.innerHTML = card.outerHTML; const inner = cl.firstChild; inner.classList.remove('is-src', 'pulse'); inner.removeAttribute('tabindex'); inner.removeAttribute('title')
+    inner.querySelectorAll('[data-hf-slot]').forEach(s => { s.removeAttribute('data-hf-slot'); s.querySelectorAll('[data-hf-dotw]').forEach(w => w.remove()) }) // the copy never carries a dot: the live one stays in its card, and the grabber shows
     document.body.appendChild(cl)
     this.drag = { itemId: pd.itemId, card, clone: cl, ox: pd.x - r.left, oy: pd.y - r.top, over: null, scroll0: this.root.querySelector('.hf-scroll').scrollTop }
-    card.classList.add('is-src'); document.body.classList.add('hf-dragging')
+    card.classList.add('is-src', 'is-drag'); document.body.classList.add('hf-dragging')
     this.px = x; this.py = y
     const sc = this.root.querySelector('.hf-scroll'), cr = sc.getBoundingClientRect()
     const need = Array.from(this.root.querySelectorAll('.hf-sec[data-drop]')).some(el => { const rr = el.getBoundingClientRect(); return rr.top < cr.top - 1 || rr.top + 26 > cr.bottom })
@@ -1320,7 +1400,7 @@ class Focus {
   }
   cleanupDrag() {
     const d = this.drag; if (!d) return
-    cancelAnimationFrame(d.raf); d.clone.remove(); d.card.classList.remove('is-src')
+    cancelAnimationFrame(d.raf); d.clone.remove(); d.card.classList.remove('is-src', 'is-drag')
     if (d.over) d.over.el.classList.remove('drop-hover')
     if (this.root) this.root.querySelectorAll('.drop-hover').forEach(x => x.classList.remove('drop-hover'))
     if (this.strip) { this.strip.remove(); this.strip = null }
@@ -1609,14 +1689,20 @@ function FocusPane() {
   const epoch = useGatewayActivationEpoch(), profile = useValue(host.state.profile)
   const focused = useValue(host.state.focusedStoredSessionId)
   const visible = paneVisible ? useValue(paneVisible) : true // paneVisible is fixed at register(), so hook order is stable
-  const ref = useRef(null)
-  useEffect(() => { const en = engine, el = ref.current; if (!en) return undefined; en.attach(el); return () => en.detach(el) }, [])
+  const en = engine
+  const dotKey = useSyncExternalStore(en ? en.subDots : noSub, en ? en.getDotKey : noKey) // which dots the cards want: "<scope generation>\u0002<id>\u0001<id>..."
+  const ref = useRef(null), holder = useRef(null)
+  useEffect(() => { const en = engine, el = ref.current; if (!en) return undefined; en.attach(el, holder.current); return () => en.detach(el) }, [])
+  useLayoutEffect(() => { if (engine) engine.adoptDots() }, [dotKey]) // new dots are committed into the holder: move them into their cards before the browser paints
   useEffect(() => { if (engine) engine.setVisible(visible !== false) }, [visible])
   useEffect(() => { if (engine) engine.setFocused(focused || null) }, [focused])
   useEffect(() => { if (engine) engine.syncScope() }, [epoch, profile]) // the engine also watches the scope itself, so this is only a nudge
-  return jsx('div', { ref, className: 'hf-root', 'data-hermes-focus': '' })
+  const cut = dotKey.indexOf('\u0002'), gen = dotKey.slice(0, Math.max(cut, 0)), ids = HAS_DOT && cut >= 0 && dotKey.length > cut + 1 ? dotKey.slice(cut + 1).split('\u0001') : []
+  // Hidden holder: one real SDK dot per visible card. box (stays here, React's) > dw (moved into the card by the engine) > <SessionStatusDot>.
+  const dots = ids.map(id => jsx('span', { 'data-hf-dotbox': id, children: jsx('span', { className: 'hf-dw', 'data-hf-dotw': id, children: jsx(SDK.SessionStatusDot, { storedSessionId: id }) }) }, gen + ':' + id))
+  return jsx(Fragment, { children: [jsx('div', { ref, className: 'hf-root', 'data-hermes-focus': '' }, 'root'), jsx('div', { ref: holder, hidden: true, 'data-hf-dots': '', children: dots }, 'dots')] })
 }
-const noSub = () => () => {}, zero = () => 0
+const noSub = () => () => {}, zero = () => 0, noKey = () => ''
 // Every row carries a hidden marker with its durable session id: it is how the session-menu item (RowMenu) learns which row a menu was
 // opened on, through the supported row slot instead of guessing from the row's text. It takes no space (display:none).
 function RowGlyph({ sessionId }) {

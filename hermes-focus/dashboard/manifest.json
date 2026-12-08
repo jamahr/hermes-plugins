@@ -3,7 +3,7 @@
   "label": "Focus",
   "description": "Triage chat sessions into Now, Waiting, Snoozed and Backlog.",
   "icon": "Target",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "tab": { "path": "/hermes-focus", "hidden": true },
   "entry": "dist/index.js",
   "api": "plugin_api.py"

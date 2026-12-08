@@ -19,10 +19,11 @@ run() {
 }
 for w in 260 320; do for t in "" "--dark"; do echo "journey --width $w $t"; run journey.cjs --width "$w" $t; done; done
 for w in 260 320; do for t in "" "--dark"; do echo "visual --width $w $t"; run visual.cjs --width "$w" $t; done; done
+echo "dot"; run dot.cjs; echo "dot --dark"; run dot.cjs --dark; echo "dot --touch"; run dot.cjs --touch
 echo "extras"; run extras.cjs
 echo "extras --touch"; run extras.cjs --touch
 echo "renderer"; run ../renderer/renderer.cjs
 echo "suites run: $ran, skipped: $skipped"
 if [ "$skipped" -gt 0 ] && [ "${FOCUS_E2E_ALLOW_SKIP:-0}" != "1" ]; then echo "FAIL: $skipped suite(s) were skipped (set FOCUS_E2E_ALLOW_SKIP=1 only if that is expected)"; fail=1; fi
-[ "$ran" -eq 11 ] || [ "${FOCUS_E2E_ALLOW_SKIP:-0}" = "1" ] || { echo "FAIL: expected 11 suites to run, ran $ran"; fail=1; }
+[ "$ran" -eq 14 ] || [ "${FOCUS_E2E_ALLOW_SKIP:-0}" = "1" ] || { echo "FAIL: expected 14 suites to run, ran $ran"; fail=1; }
 exit $fail

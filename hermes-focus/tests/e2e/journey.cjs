@@ -34,7 +34,7 @@ async function step(name, fn) {
   const readState = async () => { await page.waitForTimeout(150); for (let i = 0; i < 100 && hooks.inflight > 0; i++) await page.waitForTimeout(50); await page.waitForTimeout(100); return JSON.parse(fs.readFileSync(state, 'utf8')) }
   const center = async loc => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, b } }
   async function drag(from, to, o = {}) {
-    const f = await from.boundingBox(); const sx = f.x + (o.grip ? 5 : f.width * 0.4), sy = f.y + f.height * 0.35
+    const f = await from.boundingBox(); const sx = f.x + (o.grip ? 19 : f.width * 0.4), sy = f.y + f.height * 0.35
     await page.mouse.move(sx, sy); await page.mouse.down()
     await page.mouse.move(sx + 6, sy + 6, { steps: 3 })
     const t = typeof to === 'function' ? await to() : to

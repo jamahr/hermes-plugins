@@ -77,3 +77,13 @@ def test_the_declared_floor_is_the_first_release_with_the_activation_epoch_hook(
     assert ">=0.22.6" in (ROOT / "README.md").read_text()
     js = (ROOT / "desktop" / "plugin.js").read_text()
     assert "Needs a newer Hermes Desktop" in js and "typeof useGatewayActivationEpoch === 'function'" in js
+
+
+def test_status_dot_is_the_sdks_own_component_and_nothing_is_hand_drawn():
+    """The SDK says never to hand-roll a status circle: the plugin renders SDK.SessionStatusDot and carries none of its class names."""
+    js = (ROOT / "desktop" / "plugin.js").read_text()
+    assert "SDK.SessionStatusDot" in js and "SDK.SIDEBAR_ROW_LEAD" in js
+    for drawn in ("size-1.5 rounded-full", "bg-amber-500", "bg-(--ui-success)", "border-(--ui-text-quaternary)", "role: 'status', className"):
+        assert drawn not in js, drawn
+    imports = set(re.findall(r"^import .* from '([^']+)'", js, re.M))
+    assert imports == {"@hermes/plugin-sdk", "react", "react/jsx-runtime"}, imports  # no react-dom, no portal: the dot is moved in, not portalled

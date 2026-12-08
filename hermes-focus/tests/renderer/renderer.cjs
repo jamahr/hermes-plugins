@@ -11,7 +11,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
 process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
 const L = require('../e2e/lib.cjs')
 const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
-const EXPECTED = 65
+const EXPECTED = 77
 const why = L.whyRendererCannotRun()
 if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
 
@@ -48,9 +48,11 @@ const STUBS = () => {
       openSession: (id, opts) => { window.__opened.push(id); window.__openOpts.push(opts || null); if (window.__openResult === 'nohydrate') return opts && opts.awaitHydration ? Promise.reject(new Error('hydration timed out')) : Promise.resolve(); return window.__openResult === 'ok' ? Promise.resolve() : Promise.reject(new Error('cannot open')) }
     },
     PANES_AREA: 'panes', PALETTE_AREA: 'palette', SESSION_ROW_AREAS: { trailing: 'row' },
+    SessionStatusDot: function SessionStatusDot() { return null }, SIDEBAR_ROW_LEAD: 'grid size-3.5 shrink-0 place-items-center', // stand-ins: the real component only exists in the Desktop (see the status-dot cases, D1-D12)
     gatewayActivationEpoch: () => window.__epoch.v, useGatewayActivationEpoch: () => window.__epoch.v, useValue: a => a.get()
   }
-  window.__react = { Fragment: 'FRAGMENT', useEffect() {}, useRef: () => ({ current: null }), useSyncExternalStore() {} }
+  window.__react = { Fragment: 'FRAGMENT', useEffect() {}, useLayoutEffect() {}, useRef: (...a) => window.__hooks.useRef(...a), useSyncExternalStore: (...a) => window.__hooks.useSyncExternalStore(...a) }
+  window.__hooks = { useRef: () => ({ current: null }), useSyncExternalStore() {} } // a case may swap in working versions to run the pane component by hand
   window.__jsxrt = { jsx: () => null }
   const api = '/api/plugins/hermes-focus'
   const real = (path, opts) => {
@@ -120,6 +122,60 @@ const STUBS = () => {
     document.addEventListener('keydown', onKey, true)
     return menu
   }
+  // ---- the status-dot bridge, imitated ------------------------------------------------------------------------------------------
+  // STUBBED: the Desktop's SessionStatusDot and React. What is imitated, exactly: (1) the dot's DOM, copied from the SDK source
+  // (session-status-dot.tsx: span.flex > span with aria-label / role=status / title per state, English labels from the host's i18n table), and
+  // repainted in place the way React does it (the dot's child is swapped inside its own root); (2) the pane component's commit: it keeps one
+  // box (span) per card in a holder, in key order, adding with insertBefore(next box) and removing with holder.removeChild(box) - the two
+  // calls that THROW (NotFoundError) if a node was moved out of the holder - and then runs the layout effect (engine.adoptDots).
+  // Real React and the real SessionStatusDot are exercised by the E2E suites (tests/e2e/dot.cjs).
+  const DOTS = { 'needs-input': ['Needs your input', 'Waiting for your answer', 'bg-amber-500'], working: ['Session running', null, 'bg-(--ui-accent)'], stalled: ['Session running', 'Session running', 'border'], background: ['Background task running', 'Background task running', 'border'], unread: ['Finished \u2014 unread', 'Finished \u2014 unread', 'bg-(--ui-success)'], draft: [null, 'Draft \u2014 nothing sent yet', 'border'], idle: [null, null, 'size-1'] }
+  window.__DOTS = DOTS
+  window.__dotStates = {}
+  window.__paintDot = (root, state) => {
+    const d = DOTS[state] || DOTS.idle, el = document.createElement('span')
+    if (state === 'idle') { el.setAttribute('aria-hidden', 'true'); el.className = 'size-1 rounded-full bg-(--ui-text-quaternary)' }
+    else { el.className = 'size-1.5 rounded-full ' + d[2]; if (d[0]) { el.setAttribute('aria-label', d[0]); el.setAttribute('role', 'status') } if (d[1]) el.title = d[1] }
+    root.replaceChildren(el)
+  }
+  window.__setDot = (id, state) => { window.__dotStates[id] = state; (window.__pane ? window.__pane.dots.get(id) || [] : []).forEach(r => window.__paintDot(r, state)) }
+  window.__mkPane = e => {
+    const holder = document.createElement('div'); holder.hidden = true; holder.setAttribute('data-hf-dots', ''); document.body.appendChild(holder)
+    const pane = window.__pane = { holder, throws: [], commits: 0, made: 0, removed: 0, dots: new Map(), boxes: new Map(), off: null, live: true }
+    const commit = () => {
+      if (!pane.live) return
+      pane.commits++
+      try {
+        const key = e.getDotKey(), cut = key.indexOf('\u0002'), gen = key.slice(0, cut), ids = key.length > cut + 1 ? key.slice(cut + 1).split('\u0001') : []
+        const want = ids.map(id => gen + ':' + id), wantSet = new Set(want)
+        for (const [k, b] of Array.from(pane.boxes)) if (!wantSet.has(k)) { holder.removeChild(b); pane.boxes.delete(k); pane.removed++; const id = b.getAttribute('data-hf-dotbox'); const l = pane.dots.get(id); if (l) { const r = b.__dotRoot; pane.dots.set(id, l.filter(x => x !== r)) } }
+        for (let i = 0; i < ids.length; i++) {
+          const k = want[i]; let b = pane.boxes.get(k)
+          if (!b) {
+            b = document.createElement('span'); b.setAttribute('data-hf-dotbox', ids[i]); const mid = document.createElement('span'); mid.className = 'hf-dw'; mid.setAttribute('data-hf-dotw', ids[i])
+            const dot = document.createElement('span'); dot.className = 'flex items-center gap-0.5'; window.__paintDot(dot, window.__dotStates[ids[i]] || 'idle'); mid.appendChild(dot); b.appendChild(mid); b.__dotRoot = dot
+            pane.boxes.set(k, b); pane.made++; pane.dots.set(ids[i], (pane.dots.get(ids[i]) || []).concat(dot))
+          }
+          let ref = null; for (let j = i + 1; j < ids.length && !ref; j++) ref = pane.boxes.get(want[j]) || null
+          if (b.parentNode !== holder || (ref ? b.nextSibling !== ref : b.nextSibling !== null)) holder.insertBefore(b, ref)
+        }
+      } catch (err) { pane.throws.push(String(err && err.name || err) + ': ' + String(err && err.message || '')) }
+      e.adoptDots()
+    }
+    pane.commit = commit; pane.off = e.subDots(() => queueMicrotask(commit))
+    return holder
+  }
+  // every card with a live chat holds exactly its own dot; no dot is anywhere but a card slot or its box; React-side operations never threw
+  window.__inv = () => {
+    const bad = [], e = window.__t.engine, root = e.root, pane = window.__pane
+    if (pane && pane.throws.length) bad.push('react-side throw: ' + pane.throws.join(' | '))
+    const slots = Array.from(root.querySelectorAll('[data-hf-slot]'))
+    for (const sl of slots) { const w = sl.querySelectorAll('[data-hf-dotw]'); if (w.length !== 1 || w[0].getAttribute('data-hf-dotw') !== sl.getAttribute('data-hf-slot')) bad.push('slot ' + sl.getAttribute('data-hf-slot') + ' holds ' + w.length) }
+    for (const w of document.querySelectorAll('[data-hf-dotw]')) { const sl = w.parentElement; const ok = (sl && sl.hasAttribute('data-hf-slot') && root.contains(sl)) || (sl && sl.hasAttribute('data-hf-dotbox') && pane && pane.holder.contains(sl)); if (!ok) bad.push('stray dot ' + w.getAttribute('data-hf-dotw')) }
+    if (pane) { const ids = e.dotKey.slice(e.dotKey.indexOf('\u0002') + 1); const n = ids ? ids.split('\u0001').length : 0; if (pane.holder.children.length !== n) bad.push('boxes ' + pane.holder.children.length + ' vs wanted ' + n); if (slots.length !== n) bad.push('slots ' + slots.length + ' vs wanted ' + n) }
+    for (const c of root.querySelectorAll('.hf-card:not(.ghost)')) { const it = e.by(c.dataset.id); const has = !!c.querySelector('[data-hf-slot]'); if (!!(it && it.exists) !== has) bad.push('card ' + c.dataset.id + ' slot=' + has) }
+    return bad
+  }
   window.__state = (rev, items, extra) => Object.assign({ rev, now: Date.now(), today: '2026-12-08', tz: 'EST', items, summarizer: { enabled: false, state: 'off', provider: null, model: null, reason: 'summaries are off' }, sessions_ok: true }, extra || {})
 }
 
@@ -132,15 +188,17 @@ async function client(opts = {}) {
   await page.goto(`http://127.0.0.1:${PORT}/__blank`)
   await page.evaluate(STUBS)
   if (opts.hold) await page.evaluate(`window.__hold = ${opts.hold}`)
+  if (opts.noDot) await page.evaluate(() => { delete window.__sdk.SessionStatusDot })
   if (opts.noHostNotify) await page.evaluate(() => { delete window.__sdk.host.notify })
-  if (opts.descJsx) await page.evaluate(() => { window.__jsxrt.jsx = (t, p) => ({ t, p }) }) // elements as plain descriptors, to read what a slot would render
+  if (opts.descJsx) await page.evaluate(() => { window.__jsxrt.jsx = (t, p, k) => ({ t, p, k }) }) // elements as plain descriptors, to read what a slot would render
+  if (opts.pane) await page.evaluate(() => { window.__wantPane = true })
   if (opts.noEpochHook) await page.evaluate(() => { delete window.__sdk.useGatewayActivationEpoch; delete window.__sdk.gatewayActivationEpoch; window.__jsxrt.jsx = (t, p, ...ch) => ({ t, p, ch }) })
   await page.addScriptTag({ content: pluginScript() })
   await page.evaluate(() => {
     window.__plugin.register(window.__ctx)
     if (!window.__t.engine) return // a Desktop without the activation-epoch hook: the plugin registers only its explanation pane
     const root = document.createElement('div'); root.id = 'root'; root.className = 'hf-root'; root.style.cssText = 'width:300px;height:700px;position:relative'; document.body.appendChild(root)
-    const e = window.__t.engine; e.attach(root); e.setVisible(true)
+    const e = window.__t.engine; e.attach(root, window.__wantPane ? window.__mkPane(e) : null); e.setVisible(true)
   })
   const c = {
     browser, context, page, errors,
@@ -1282,6 +1340,191 @@ async function step(name, fn) {
       const a = JSON.parse(r.a); assert.equal(a.t, 'span'); assert.equal(a.p['data-hf-sid'], 'plain'); assert.equal(a.p.hidden, true)
       const b = JSON.parse(r.b); assert.equal(b.p.children.length, 2); assert.equal(b.p.children[0].p['data-hf-sid'], 'in-focus'); assert.match(b.p.children[1].p.className, /hf-glyph/)
       await c.close()
+    })
+
+    // ============================================================ D: the status dot in the card's lead cell (slot adoption) and the icon alignment
+    // The SDK's SessionStatusDot and React are STUBBED here (see window.__mkPane in STUBS): these cases test the engine's half of the
+    // bridge against a faithful imitation of React's DOM calls. The real SessionStatusDot, real React 19 and the host's real stores are
+    // exercised by tests/e2e/dot.cjs.
+    const dItems = [['a'], ['b'], ['w', { status: 'waiting', note: 'Sam' }], ['gone', { status: 'waiting', note: 'x', exists: false }]]
+    const dEnv = async (items, o) => {
+      const c = await mk(Object.assign({ pane: true }, o || {})); await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(it => { const e = window.__t.engine; e.applyState(window.__state(50, it.map(x => window.__mkItem(x[0], x[1])))); for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() }, items)
+      await sleep(80); return c
+    }
+    const inv = async (c, what) => { const b = await c.ev(() => window.__inv()); assert.deepEqual(b, [], (what || '') + ' ' + b.join(' ; ')) }
+    const spyWipes = c => c.ev(() => { const root = window.__t.engine.root, d = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML'); window.__wipes = []; Object.defineProperty(root, 'innerHTML', { configurable: true, get() { return d.get.call(this) }, set(v) { window.__wipes.push(this.querySelectorAll('[data-hf-dotw]').length); d.set.call(this, v) } }) }) // records how many live dots are still inside the pane at the instant it is rewritten
+    const noDotsAtWipe = async c => { const w = await c.ev(() => window.__wipes); assert.ok(w.length >= 3, 'the pane was rewritten ' + w.length + ' times'); assert.ok(w.every(n => n === 0), 'live dots were still inside the pane when it was rewritten: ' + w.join(',')) }
+    const dCard = id => `.hf-card[data-id=${id}]:not(.ghost)`
+
+    await step('D1 every visible card with a live chat has exactly one dot in the host\'s 14 px row lead; a deleted chat has none and keeps its lead', async () => {
+      const c = await dEnv(dItems)
+      const r = await c.ev(() => { const e = window.__t.engine; const o = {}; for (const id of ['a', 'b', 'w', 'gone']) { const card = document.querySelector(`.hf-card[data-id=${id}]`), lead = card.querySelector('.hf-lead'); o[id] = { slot: !!card.querySelector('[data-hf-slot]'), dots: card.querySelectorAll('[data-hf-dotw]').length, cls: lead.className, w: lead.getBoundingClientRect().width } } return { o, boxes: window.__pane.holder.children.length, sdkLead: window.__sdk.SIDEBAR_ROW_LEAD } })
+      for (const id of ['a', 'b', 'w']) { assert.deepEqual([r.o[id].slot, r.o[id].dots], [true, 1], id); assert.ok(r.o[id].cls.split(' ').includes('size-3.5') && r.o[id].cls.startsWith(r.sdkLead), 'the lead carries the host\'s SIDEBAR_ROW_LEAD classes: ' + r.o[id].cls); assert.equal(Math.round(r.o[id].w), 14) }
+      assert.deepEqual([r.o.gone.slot, r.o.gone.dots], [false, 0], 'deleted chat: no slot, no dot'); assert.ok(r.o.gone.cls.includes('size-3.5'), 'its lead is still there, so the title does not jump')
+      assert.equal(r.boxes, 3, 'React was asked for three dots, not four')
+      await inv(c); await c.close()
+    })
+
+    await step('D2 a state change repaints the dot in place: the card and the dot node are the same objects, the card was not re-rendered, its label and tooltip follow; no visible state word', async () => {
+      const c = await dEnv(dItems)
+      await c.ev(() => { const e = window.__t.engine, card = document.querySelector('.hf-card[data-id=a]'); card.__x = 1; card.querySelector('[data-hf-dotw]').__x = 1; window.__renders = 0; const r = e.render.bind(e); e.render = () => { window.__renders++; return r() } })
+      const look = () => c.ev(() => { const card = document.querySelector('.hf-card[data-id=a]'); return { same: card.__x === 1 && card.querySelector('[data-hf-dotw]').__x === 1, renders: window.__renders, label: card.getAttribute('aria-label'), title: card.getAttribute('title'), text: card.innerText, dot: card.querySelector('[data-hf-dotw]').innerHTML } })
+      assert.doesNotMatch((await look()).label, /unread|input/i, 'idle: nothing to say')
+      await c.ev(() => window.__setDot('a', 'unread')); await sleep(80)
+      let r = await look()
+      assert.deepEqual([r.same, r.renders], [true, 0], 'unread: same card, same dot node, no engine render'); assert.match(r.dot, /bg-\(--ui-success\)/)
+      assert.match(r.label, /^Chat a\. Finished \u2014 unread\. Now\. Last activity/); assert.equal(r.title.split('\n')[1], 'Finished \u2014 unread')
+      await c.ev(() => window.__setDot('a', 'needs-input')); await sleep(80); r = await look()
+      assert.deepEqual([r.same, r.renders], [true, 0]); assert.match(r.label, /^Chat a\. Needs your input\. Now\./); assert.match(r.dot, /bg-amber-500/)
+      assert.doesNotMatch(r.text, /needs|input|finished|unread/i, 'no visible state word on the card'); assert.doesNotMatch(await c.ev(() => document.querySelector('.hf-card[data-id=a]').innerHTML.replace(/aria-label="[^"]*"|title="[^"]*"/g, '')), /Needs your input/)
+      await c.ev(() => window.__setDot('a', 'idle')); await sleep(80); r = await look()
+      assert.deepEqual([r.same, r.renders], [true, 0]); assert.doesNotMatch(r.label, /input|unread/i); assert.equal(r.title.split('\n').length, 2, 'no state line again (title + last activity)')
+      await inv(c); await c.close()
+    })
+
+    await step('D3 collapse and expand: dots leave with their cards and come back for the cards that are shown; React never throws', async () => {
+      const c = await dEnv(dItems)
+      await c.ev(() => window.__setDot('b', 'unread')); await sleep(60)
+      await c.page.locator('.hf-tgl[data-toggle=now]').click(); await sleep(80)
+      let r = await c.ev(() => ({ inRoot: document.querySelectorAll('.hf-root [data-hf-dotw]').length, boxes: window.__pane.holder.children.length, throws: window.__pane.throws }))
+      assert.deepEqual([r.inRoot, r.boxes, r.throws], [1, 1, []], 'only Waiting is open: one dot'); await inv(c, 'collapsed')
+      await c.page.locator('.hf-tgl[data-toggle=now]').click(); await sleep(80)
+      r = await c.ev(() => ({ inRoot: document.querySelectorAll('.hf-root [data-hf-dotw]').length, label: document.querySelector('.hf-card[data-id=b]').getAttribute('aria-label') }))
+      assert.equal(r.inRoot, 3); assert.match(r.label, /Finished \u2014 unread/, 'the rebuilt dot still reads the host\'s state'); await inv(c, 'expanded')
+      for (let i = 0; i < 4; i++) { await c.page.locator('.hf-tgl[data-toggle=waiting]').click(); await c.page.locator('.hf-tgl[data-toggle=now]').click() }
+      await sleep(100); await inv(c, 'toggled repeatedly'); await c.close()
+    })
+
+    await step('D4 drag: the card shows the grabber and keeps its live dot, the drag copy carries no dot, cancel restores, and a committed move keeps one dot on the moved card', async () => {
+      const c = await dEnv(dItems, { hold: '(x) => x.method !== "GET"' })
+      await c.ev(() => { window.__setDot('a', 'unread'); document.querySelector('.hf-card[data-id=a] [data-hf-dotw]').__x = 1 }); await sleep(60)
+      await dragOver(c, 'a', '.hf-sec[data-sec=waiting] .hf-sech'); await sleep(250)
+      let r = await c.ev(() => { const cl = document.querySelector('.hf-clone'), src = document.querySelector('.hf-card[data-id=a]:not(.ghost)'), w = src.querySelector('[data-hf-dotw]'); return { clone: !!cl, cloneDots: cl.querySelectorAll('[data-hf-dotw],[data-hf-slot]').length, cloneGrip: !!cl.querySelector('.hf-gb'), drag: src.classList.contains('is-drag'), live: !!w && w.__x === 1 && src.querySelector('[data-hf-slot]').contains(w), dwOp: getComputedStyle(w).opacity, gbOp: getComputedStyle(src.querySelector('.hf-gb')).opacity, all: document.querySelectorAll('[data-hf-dotw]').length } })
+      assert.deepEqual([r.clone, r.cloneDots, r.cloneGrip, r.drag, r.live, r.dwOp, r.gbOp], [true, 0, true, true, true, '0', '0.85'], JSON.stringify(r)); assert.equal(r.all, 3, 'no copy of the live dot exists anywhere')
+      await c.page.keyboard.press('Escape'); await c.page.mouse.up(); await sleep(150)
+      r = await c.ev(() => { const src = document.querySelector('.hf-card[data-id=a]:not(.ghost)'), w = src.querySelector('[data-hf-dotw]'); return { clones: document.querySelectorAll('.hf-clone').length, drag: src.classList.contains('is-drag'), live: !!w && w.__x === 1 } })
+      assert.deepEqual([r.clones, r.drag, r.live], [0, false, true], 'cancel: back to normal, same dot'); await inv(c, 'after cancel')
+      await dragOver(c, 'a', '.hf-sec[data-sec=waiting] .hf-sech'); await c.page.mouse.up()
+      await c.page.getByRole('dialog', { name: 'Waiting note' }).waitFor({ timeout: 4000 }); await inv(c, 'prompt open (ghost shown, source dimmed)')
+      await c.page.keyboard.type('Sam'); await c.page.keyboard.press('Enter'); await sleep(200)
+      r = await c.ev(() => { const m = document.querySelector('.hf-sec[data-sec=waiting] .hf-card[data-id=a]'); return { in: !!m, dot: !!m && m.querySelectorAll('[data-hf-dotw]').length, label: m && m.getAttribute('aria-label') } })
+      assert.deepEqual([r.in, r.dot], [true, 1]); assert.match(r.label, /Finished \u2014 unread\. Waiting on Sam/); await inv(c, 'after the move'); await c.close()
+    })
+
+    await step('D5 removing a card removes its dot, Undo brings the card and a dot back; a full re-render keeps the very same dot nodes and asks React for nothing', async () => {
+      const c = await mk({ pane: true }); await mReady(c)
+      const [id, id2, id3] = await sessionIds(3); for (const x of [id, id2, id3]) assert.equal((await api('POST', '/desktop/items', { id: x })).status, 201)
+      await c.ev(() => window.__t.engine.refresh(true)); await c.until(i => window.__t.engine.byId(i), id3)
+      await c.ev(x => { window.__setDot(x, 'unread'); const e = window.__t.engine; for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() }, id); await sleep(80); await inv(c, 'seeded')
+      await c.ev(x => { document.querySelector(`.hf-card[data-id="${x}"] [data-hf-dotw]`).__x = 7; window.__c0 = window.__pane.commits }, id)
+      await spyWipes(c)
+      await c.ev(() => { const e = window.__t.engine; for (let i = 0; i < 3; i++) e.render(); e.setFocused('zzz'); e.setFocused(null) }); await sleep(80); await noDotsAtWipe(c)
+      const re = await c.ev(x => ({ same: document.querySelector(`.hf-card[data-id="${x}"] [data-hf-dotw]`).__x === 7, commits: window.__pane.commits - window.__c0, cardNew: document.querySelector(`.hf-card[data-id="${x}"]`).__x === undefined }), id)
+      assert.deepEqual(re, { same: true, commits: 0, cardNew: true }, 'five re-renders: same dot object, React never asked to do anything'); await inv(c, 'after re-renders')
+      await c.ev(x => window.__t.engine.markDone(x), id); await sleep(150)
+      assert.equal(await c.ev(x => document.querySelectorAll(`.hf-card[data-id="${x}"], [data-hf-dotw="${x}"]`).length, id), 0, 'card and dot are gone'); await inv(c, 'after removal')
+      await c.until(() => window.__notes.some(n => /Removed from Focus/.test(n.message) && n.action && n.action.label === 'Undo'), null, 4000)
+      await c.lastNoteAction(); await waitState(st => st.items[id]); await c.until(x => document.querySelector(`.hf-card[data-id="${x}"] [data-hf-dotw]`), id, 4000)
+      assert.match(await c.ev(x => document.querySelector(`.hf-card[data-id="${x}"]`).getAttribute('aria-label'), id), /Finished \u2014 unread/, 'the restored card shows the state again')
+      await inv(c, 'after Undo'); await c.close()
+    })
+
+    await step('D6 a scope change rebuilds every dot for the new scope (new nodes, none left behind in the old cards)', async () => {
+      const c = await dEnv(dItems)
+      await c.ev(() => { document.querySelectorAll('[data-hf-dotw]').forEach(w => { w.__old = 1 }); window.__oldCards = Array.from(document.querySelectorAll('.hf-card')) })
+      await c.switchProfile('B'); await sleep(150); await inv(c, 'after the switch')
+      assert.equal(await c.ev(() => document.querySelectorAll('[data-hf-dotw]').length), 0, 'the new scope has no cards, so no dots')
+      await c.ev(() => window.__t.engine.applyState(window.__state(60, [window.__mkItem('a'), window.__mkItem('b')]))); await sleep(120)
+      const r = await c.ev(() => ({ n: document.querySelectorAll('.hf-root [data-hf-dotw]').length, olds: Array.from(document.querySelectorAll('[data-hf-dotw]')).filter(w => w.__old).length, staleCards: window.__oldCards.filter(cd => cd.isConnected).length, made: window.__pane.made }))
+      assert.deepEqual([r.n, r.olds, r.staleCards], [2, 0, 0], JSON.stringify(r)); assert.equal(r.made, 5, '3 dots in A + 2 new ones in B'); await inv(c, 'new scope'); await c.close()
+    })
+
+    await step('D7 disposal parks every dot, drops the subscriptions and leaves nothing running; a late repaint is harmless', async () => {
+      const c = await dEnv(dItems)
+      await c.ev(() => { window.__e0 = window.__t.engine; window.__disposers.forEach(f => f()) }); await sleep(100)
+      const r = await c.ev(() => { const e = window.__e0; return { engineNull: window.__t.engine === null, inRoot: document.querySelectorAll('.hf-root [data-hf-dotw]').length, subs: e.dotSubs.size, parked: Array.from(window.__pane.holder.children).filter(b => b.querySelector('[data-hf-dotw]')).length } })
+      assert.deepEqual(r, { engineNull: true, inRoot: 0, subs: 0, parked: 3 }, JSON.stringify(r))
+      await c.ev(() => { window.__setDot('a', 'unread'); window.__e0.adoptDots(); window.__e0.render() }); await sleep(60)
+      assert.equal(await c.ev(() => document.querySelectorAll('.hf-root [data-hf-dotw]').length), 0); assert.deepEqual(await c.ev(() => window.__pane.throws), []); await c.close()
+    })
+
+    await step('D8 many random operations (toggle, re-render, state changes, add/remove, deleted chats, prompts): React-side calls never throw and the invariants hold after each', async () => {
+      const c = await dEnv([['a'], ['b'], ['c'], ['d'], ['e'], ['f']]); await spyWipes(c)
+      const bad = await c.ev(async () => {
+        let seed = 12345; const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
+        const e = window.__t.engine, ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], sts = ['now', 'waiting', 'snoozed', 'backlog'], dots = Object.keys(window.__DOTS); let rev = 100, last = ''
+        for (let i = 0; i < 90; i++) {
+          const k = rnd(7); last = i + ':' + k
+          if (k === 0) { const s = sts[rnd(4)]; e.ui.open[s] = !e.ui.open[s]; e.render() }
+          else if (k === 1) { e.render() }
+          else if (k === 2) e.applyState(window.__state(++rev, ids.filter(() => rnd(3) > 0).map(id => window.__mkItem(id, { status: sts[rnd(4)], note: 'n', until: Date.now() + 99999, exists: rnd(5) > 0 }))))
+          else if (k === 3) window.__setDot(ids[rnd(8)], dots[rnd(dots.length)])
+          else if (k === 4) { if (e.items.length) { const it = e.items[rnd(e.items.length)]; e.items = e.items.filter(x => x !== it); e.emit(); e.render() } }
+          else if (k === 5) { const id = ids[rnd(8)]; if (!e.by(id)) { e.items.push(window.__mkItem(id)); e.emit(); e.render() } }
+          else { const it = e.items.find(x => x.exists); if (it) { e.openPrompt(it.id, sts[1 + rnd(3)], 'move'); e.cancelPrompt() } }
+          await new Promise(r => setTimeout(r, 4))
+          const b = window.__inv(); if (b.length) return last + ' :: ' + b.join(' ; ')
+        }
+        return ''
+      })
+      assert.equal(bad, '', bad); await noDotsAtWipe(c); await c.close()
+    })
+
+    await step('D9 pointer hover swaps the dot for the grabber; keyboard focus keeps the dot; touch mode never swaps', async () => {
+      const c = await dEnv([['a'], ['b']])
+      await c.ev(() => window.__setDot('a', 'needs-input')); await sleep(60)
+      const op = () => c.ev(() => { const card = document.querySelector('.hf-card[data-id=a]'); return [getComputedStyle(card.querySelector('.hf-dw')).opacity, getComputedStyle(card.querySelector('.hf-gb')).opacity] })
+      await c.page.mouse.move(650, 760); await sleep(250); assert.deepEqual(await op(), ['1', '0'], 'pointer away: dot')
+      await c.page.locator(dCard('a') + ' .hf-ct').hover(); await sleep(300); assert.deepEqual(await op(), ['0', '0.85'], 'pointer over the card: grabber')
+      await c.page.mouse.move(650, 760); await c.ev(() => document.querySelector('.hf-card[data-id=a]').focus()); await sleep(300)
+      assert.deepEqual(await op(), ['1', '0'], 'keyboard focus on the card keeps the dot')
+      await c.page.keyboard.press('Tab'); assert.ok(await c.ev(() => document.activeElement.matches('[data-more]')), 'focus moved to the more button'); await sleep(250)
+      assert.deepEqual(await op(), ['1', '0'], 'focus inside the card keeps the dot')
+      await c.ev(() => { const e = window.__t.engine; e.touchy = true; e.render() }); await c.page.locator(dCard('a') + ' .hf-ct').hover(); await sleep(300)
+      assert.deepEqual(await op(), ['1', '0.7'], 'touch mode: dot and a faint grabber together'); await c.close()
+    })
+
+    await step('D10 geometry: the status icon\'s left edge equals the title\'s (normal and touch), 4 px before its text, which hangs under itself; the title sits 32 px into the card in both modes', async () => {
+      const c = await dEnv([['n1', { returned_at: Date.now() - 600000 }], ['w1', { status: 'waiting', note: 'Feedback from the finance team on the revised forecast and the variance notes' }], ['s1', { status: 'snoozed', until: Date.now() + 99999999 }], ['b1', { status: 'backlog', note: 'After the budget draft is reviewed by the whole team', review_day: '2026-12-08' }], ['b2', { status: 'backlog', note: 'plain' }], ['x1', { status: 'waiting', note: 'x', exists: false }]])
+      const measure = () => c.ev(() => Array.from(document.querySelectorAll('.hf-card:not(.ghost)')).map(card => { const q = x => card.querySelector(x), r = el => el && el.getBoundingClientRect(), t = r(q('.hf-ct')), svg = q('.hf-st svg') && getComputedStyle(q('.hf-st svg')).display !== 'none' ? r(q('.hf-st svg')) : null, sp = r(q('.hf-st > span')), cr = card.getBoundingClientRect(); return { id: card.dataset.id, title: t.left - cr.left, lead: r(q('.hf-lead')).width, icon: svg ? svg.left - t.left : null, gap: svg && sp ? sp.left - svg.right : null, spH: sp ? sp.height : 0, spR: sp ? sp.right <= cr.right : true } }))
+      for (const touch of [false, true]) {
+        if (touch) await c.ev(() => { const e = window.__t.engine; e.touchy = true; e.render() })
+        const m = await measure(), tag = touch ? 'touch' : 'normal'
+        assert.equal(m.length, 6)
+        for (const x of m) {
+          assert.ok(Math.abs(x.title - 32) < 0.6, `${tag} ${x.id} title offset ${x.title}`); assert.ok(Math.abs(x.lead - (touch ? 28 : 14)) < 0.6, `${tag} lead ${x.lead}`)
+          if (x.id !== 'x1') { assert.ok(Math.abs(x.icon) < 0.6, `${tag} ${x.id} icon left minus title left = ${x.icon}`); assert.ok(Math.abs(x.gap - 4) < 0.6, `${tag} ${x.id} icon-to-text gap ${x.gap}`); assert.ok(x.spR) } else assert.equal(x.icon, null, 'the deleted card has no icon')
+        }
+        const w = m.find(x => x.id === 'w1'); assert.ok(w.spH > 20, `${tag}: the long note wraps onto a second line inside its own column (${w.spH})`)
+      }
+      await c.close()
+    })
+
+    await step('D11 the pane component hands React exactly one real SessionStatusDot per drawn card, keyed by stored id and scope; a Desktop without the dot gets cards without one', async () => {
+      const src = PLUGIN_BYTES.toString('utf8')
+      assert.ok(src.includes('SDK.SessionStatusDot'), 'the plugin renders the SDK component')
+      assert.doesNotMatch(src.slice(src.indexOf('// ============================================================================ helpers')), /size-1\.5 rounded|bg-amber-500|bg-\(--ui-success\)|border-\(--ui-text/, 'the plugin does not draw a status circle of its own')
+      const c = await mk({ descJsx: true }); await c.until(() => window.__t.engine.status === 'ready')
+      await c.ev(() => { window.__hooks.useSyncExternalStore = (sub, get) => get(); const e = window.__t.engine; e.applyState(window.__state(50, [window.__mkItem('a'), window.__mkItem('w', { status: 'waiting', note: 'x' }), window.__mkItem('gone', { exists: false })])); for (const k of Object.keys(e.ui.open)) e.ui.open[k] = true; e.render() })
+      const r = await c.ev(() => { const pane = window.__registered.find(x => x.id === 'pane').render(), out = pane.t(pane.p), kids = out.p.children, holder = kids[1], boxes = holder.p.children; return { frag: out.t, root: kids[0].p.className, hidden: holder.p.hidden, gen: window.__t.engine.gen, boxes: boxes.map(b => { const dw = b.p.children, dot = dw.p.children; return { id: b.p['data-hf-dotbox'], key: b.k, dwId: dw.p['data-hf-dotw'], sdk: dot.t === window.__sdk.SessionStatusDot, prop: dot.p.storedSessionId, only: Object.keys(dot.p).join() } }) } })
+      assert.equal(r.frag, 'FRAGMENT'); assert.equal(r.root, 'hf-root'); assert.equal(r.hidden, true); assert.equal(r.boxes.length, 2, 'the deleted chat gets none')
+      assert.deepEqual(r.boxes.map(b => [b.id, b.dwId, b.prop, b.sdk, b.only, b.key]), [['a', 'a', 'a', true, 'storedSessionId', r.gen + ':a'], ['w', 'w', 'w', true, 'storedSessionId', r.gen + ':w']])
+      await c.close()
+      const n = await mk({ noDot: true }); await n.until(() => window.__t.engine.status === 'ready')
+      await n.ev(() => { const e = window.__t.engine; e.applyState(window.__state(50, [window.__mkItem('a')])); e.render() })
+      const q = await n.ev(() => ({ slots: document.querySelectorAll('[data-hf-slot]').length, lead: document.querySelectorAll('.hf-card .hf-lead').length, key: window.__t.engine.dotKey.slice(window.__t.engine.dotKey.indexOf('\u0002') + 1) }))
+      assert.deepEqual(q, { slots: 0, lead: 1, key: '' }); await n.close()
+    })
+
+    await step('D12 the plugin\'s own card markup: no hand-made dot, grabber inside the lead, lead is not aria-hidden (the dot speaks), the clone and the ghost never carry a live dot', async () => {
+      const c = await dEnv(dItems)
+      await c.ev(() => window.__setDot('a', 'unread')); await sleep(60)
+      const r = await c.ev(() => { const card = document.querySelector('.hf-card[data-id=a]'), lead = card.querySelector('.hf-lead'); return { grabInLead: !!lead.querySelector('.hf-gb[aria-hidden=true]'), leadHidden: lead.getAttribute('aria-hidden'), dotInLead: !!lead.querySelector('[data-hf-dotw] [role=status]'), stray: card.querySelectorAll('.hf-lead > span:not(.hf-gb):not(.hf-dw)').length } })
+      assert.deepEqual(r, { grabInLead: true, leadHidden: null, dotInLead: true, stray: 0 })
+      await c.ev(() => { const e = window.__t.engine; e.openPrompt('b', 'waiting', 'move') }); await c.page.getByRole('dialog', { name: 'Waiting note' }).waitFor()
+      const g = await c.ev(() => { const gh = document.querySelector('.hf-card.ghost'); return { dots: gh.querySelectorAll('[data-hf-dotw],[data-hf-slot]').length, lead: !!gh.querySelector('.hf-lead'), all: document.querySelectorAll('[data-hf-dotw]').length } })
+      assert.deepEqual(g, { dots: 0, lead: true, all: 3 }, 'the ghost has an empty lead; the three live dots are untouched'); await inv(c, 'with the ghost shown'); await c.close()
     })
 
     // ============================================================ package guard

@@ -9,10 +9,10 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/02-board-dark.png">
-    <img src="docs/images/01-board-light.png" width="250" alt="The FOCUS tab in the Hermes Desktop sidebar: four sections (Now, Waiting, Snoozed, Backlog) of chat cards, each with a one-line summary and a status line.">
+    <img src="docs/images/01-board-light.png" width="250" alt="The FOCUS tab in the Hermes Desktop sidebar: four sections (Now, Waiting, Snoozed, Backlog) of chat cards, each with a status dot, a one-line summary and a status line.">
   </picture>
   <br>
-  <sub>The FOCUS tab, shown with summaries turned on. "1 returned" marks a snoozed chat that came back; "1 to review" a backlog chat whose review day is due. The picture follows your light or dark theme.</sub>
+  <sub>The FOCUS tab, shown with summaries turned on. The dot at the left of each card is the Desktop's own status dot (green: finished while you were elsewhere). "1 returned" marks a snoozed chat that came back; "1 to review" a backlog chat whose review day is due. The picture follows your light or dark theme.</sub>
 </p>
 
 [Hermes Agent](https://hermes-agent.nousresearch.com) is the open-source AI agent from Nous Research that you run on your own server.
@@ -54,14 +54,15 @@ Then restart the process that hosts the dashboard API. The Desktop half cannot b
 ## How it works
 
 - **Four sections, counted.** Now is open by default; open and closed state is remembered. Collapsed and empty sections stay visible and are drop targets.
-- **A card** shows the title, a one-line summary, a status line (`Waiting on · …`, `Until Tue, Dec 8 · 9 am`, `Review today · note`, `Snooze ended · 2:10 pm`) and the time since the last real message (full time on hover).
+- **A card** shows the Desktop's own status dot, the title, a one-line summary, a status line (`Waiting on · …`, `Until Tue, Dec 8 · 9 am`, `Review today · note`, `Snooze ended · 2:10 pm`) and the time since the last real message (full time on hover). The status line's small icon (hourglass, clock, tray, return) sits in the text column, with its left edge on the title's first letter, a 4 px gap before the words, and the words wrapping under themselves.
+- **Status dot.** The card's left cell is the same 14 px cell a Sessions row uses, and it holds the Desktop's own `SessionStatusDot` for that chat (the plugin draws no circle of its own), so a card and its Sessions row can never disagree: green for finished and unread, amber for needs your answer, blue for running, hollow for background, stalled or draft, a small grey dot when idle. Card titles start at the same x as Sessions row titles. There is no extra word on the card: the state sentence ("Finished — unread", "Needs your input", …) is in the card's tooltip and its screen-reader label, as in Sessions. Pointer hover swaps the dot for the drag grabber; keyboard focus does not, so the state stays visible. In touch mode there is no hover, so the 28 px left cell stays the drag handle: the dot sits on the title line with a faint grabber under it. A chat deleted from Sessions has no dot (its cell stays empty so the title does not move). Only cards in open sections have a dot.
 - **Sorting.** Now, Waiting and Backlog list the newest activity first. Snoozed lists the soonest return first.
 - **Required notes.** Waiting needs a note, Snoozed needs a future time, Backlog needs a note or a review date. The server enforces this too, so a script cannot skip it.
 - **Prompts.** Moving a card opens a small prompt next to it. Dates are typed in plain words (`fri 3pm`, `dec 15`, `in 3 days`) and previewed, with the time zone, before you commit. A time that does not exist or happens twice (daylight-saving changes), `13pm` or `feb 30` is refused with a message, never adjusted. A Backlog review is a calendar day (date only): it is due from the start of that day in the server profile's time zone, so two Desktops in different zones agree. Until you commit, the card shows as a preview in the section it is moving to.
 
 ![The Snooze prompt: three quick choices and a typed date, previewed as a day and time.](docs/images/03-snooze-prompt.png)
 
-- **Dragging.** Mouse (4 px), touch (200 ms hold) or the grip on the card. If a section header is scrolled out of view, a 2×2 target strip appears. Escape cancels and restores scroll and focus.
+- **Dragging.** Mouse (4 px), touch (200 ms hold, or straight from the left cell) or the grabber that replaces the dot when you point at a card. The drag copy shows the grabber, never a second dot. If a section header is scrolled out of view, a 2×2 target strip appears. Escape cancels and restores scroll and focus.
 
 ![The target strip shown while dragging in a short window: Now, Waiting, Snoozed and Backlog, with what each one asks for.](docs/images/04-drag-strip.png)
 
@@ -120,6 +121,8 @@ Before **every** send, Focus resolves that provider and model with Hermes' own `
 
 - **Prototype, built with AI, not security-audited.** The author has run it on one Hermes server and in the browser-hosted Desktop (`hermes webapp`) on Linux. The native Mac app still needs a first run by its owner. The API sits behind the Hermes dashboard's own sign-in and adds no authentication of its own.
 - **The session-menu `Focus ›` item is injected, not supported.** Desktop has no plugin seam for the session row's right-click menu yet, so the plugin adds the item to the menu's DOM when it opens (it reads the chat's id from a hidden marker rendered through `sessionRow.trailing`). A Desktop update that changes that menu's markup can therefore hide the item. It fails closed: when anything it relies on is missing, ambiguous or of another profile, it adds nothing and never breaks the menu. The `+` picker, the command palette and the Move menu keep working either way. A chat that belongs to another profile gets "That chat belongs to another profile. Open its profile to add it." and nothing is sent.
+- **The status dot needs a Desktop that exports `SessionStatusDot` and `SIDEBAR_ROW_LEAD`** (the one in 0.23.6 does). Without it the cards show no dot but keep the same layout. A dot is a live component of the Desktop moved into the card by the plugin (a plugin cannot render React into the card's HTML), so it repaints itself in place; the plugin moves it back out before it rewrites the pane. An idle dot is the plain grey one: Sessions tints it with the project colour, which needs the session row the plugin does not hold. The dot's colours and contrast are the Desktop's (several are under 3:1 against a card); the tooltip and spoken label carry the state in words.
+- **No state summary on collapsed section headers yet.** A collapsed section hides its cards, so an approval waiting inside is not flagged on the header. That needs a read-only state export from the Desktop's SDK, which does not exist yet.
 - **No wide review page and no Done list**, by decision. Mark done is a removal, undoable for 7 seconds.
 - **The picker lists interactive chats only:** sources `desktop`, `gui`, `local`, `tui`, `webui` and `cli`. Cron runs, subagents, tool and one-shot runs, kanban workers, messaging-gateway chats, ACP editor sessions, hidden and bot chats, archived and empty chats are left out.
 - **A chat opened from a card must still exist.** A deleted chat shows "Chat no longer exists" with Remove.
@@ -178,10 +181,11 @@ The browser suites drive Hermes' browser-hosted Desktop (`hermes webapp`) with P
 ```bash
 node tests/e2e/journey.cjs --width 260      # 21 steps: add, drag, prompts, undo, snooze return, errors, the session-menu Focus › submenu; also --width 320, --dark
 node tests/e2e/visual.cjs --width 320       # seeded visual states, geometry and style checks; also --dark
+node tests/e2e/dot.cjs                      # 11 steps: the real SessionStatusDot in every card (unread and read driven through the SDK), title x equal to a Sessions row's, icon alignment, drag, collapse, Undo, hover vs keyboard focus, no console errors; also --dark, --touch
 node tests/e2e/extras.cjs                   # widths 240 to 360 (palette and Sessions-glyph steps need real sessions)
 node tests/e2e/extras.cjs --touch           # touch hold-drag and swipe
-node tests/renderer/renderer.cjs            # the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates (also run by pytest)
-tests/e2e/run_all.sh                        # all of the above in order (both widths, light and dark)
+node tests/renderer/renderer.cjs            # 77 cases: the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates, and the status-dot hand-over with a stubbed dot and React (also run by pytest)
+tests/e2e/run_all.sh                        # all of the above in order (both widths, light and dark): 14 suites
 node tests/e2e/shoot.cjs /tmp/focus-pictures   # remake the pictures in docs/images/ from the fixture
 node scripts/make_cover.cjs                 # remake docs/cover.png (1280x640 social-preview card; needs CHROME_BIN)
 ```
