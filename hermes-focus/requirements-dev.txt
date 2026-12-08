@@ -1,0 +1,6 @@
+# Test-only. The plugin itself needs only the Python that runs Hermes (it already has fastapi).
+pytest>=8
+httpx>=0.27        # FastAPI TestClient
+fastapi>=0.110     # already present in Hermes' own Python; needed here only if you test with another one
+pyyaml>=6          # optional: lets the plugin.yaml parse test run
+uvicorn>=0.29      # the browser tests (tests/renderer, tests/e2e) serve the plugin API with it
