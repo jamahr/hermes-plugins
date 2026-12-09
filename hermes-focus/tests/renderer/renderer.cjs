@@ -11,7 +11,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
 process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
 const L = require('../e2e/lib.cjs')
 const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
-const EXPECTED = 77
+const EXPECTED = 81
 const why = L.whyRendererCannotRun()
 if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
 
@@ -40,19 +40,20 @@ const PLUGIN_SHA = crypto.createHash('sha256').update(PLUGIN_BYTES).digest('hex'
 const STUBS = () => {
   const atom = v => { let val = v; const subs = new Set(); return { get: () => val, set: x => { val = x; subs.forEach(f => f(val)) }, subscribe: f => { subs.add(f); f(val); return () => subs.delete(f) } } }
   window.__epoch = { v: 0 }
-  window.__notes = []; window.__calls = []; window.__opened = []; window.__openOpts = []; window.__disposers = []; window.__registered = []; window.__hold = null; window.__openResult = 'ok'
+  window.__notes = []; window.__calls = []; window.__opened = []; window.__openOpts = []; window.__disposers = []; window.__registered = []; window.__revealed = []; window.__navigated = []; window.__hold = null; window.__openResult = 'ok'
   window.__sdk = {
     host: {
       state: { profile: atom('A'), connectionId: atom('local'), focusedStoredSessionId: atom(null), focusedSessionOwner: atom({ connectionId: 'local', profile: 'A' }) },
       notify: n => { window.__notes.push(n) },
+      revealPane: id => { window.__revealed.push(id) }, navigate: p => { window.__navigated.push(p) },
       openSession: (id, opts) => { window.__opened.push(id); window.__openOpts.push(opts || null); if (window.__openResult === 'nohydrate') return opts && opts.awaitHydration ? Promise.reject(new Error('hydration timed out')) : Promise.resolve(); return window.__openResult === 'ok' ? Promise.resolve() : Promise.reject(new Error('cannot open')) }
     },
-    PANES_AREA: 'panes', PALETTE_AREA: 'palette', SESSION_ROW_AREAS: { trailing: 'row' },
+    PANES_AREA: 'panes', ROUTES_AREA: 'routes', SIDEBAR_NAV_AREA: 'sidebar.nav', PALETTE_AREA: 'palette', SESSION_ROW_AREAS: { trailing: 'row' },
     SessionStatusDot: function SessionStatusDot() { return null }, SIDEBAR_ROW_LEAD: 'grid size-3.5 shrink-0 place-items-center', // stand-ins: the real component only exists in the Desktop (see the status-dot cases, D1-D12)
     gatewayActivationEpoch: () => window.__epoch.v, useGatewayActivationEpoch: () => window.__epoch.v, useValue: a => a.get()
   }
-  window.__react = { Fragment: 'FRAGMENT', useEffect() {}, useLayoutEffect() {}, useRef: (...a) => window.__hooks.useRef(...a), useSyncExternalStore: (...a) => window.__hooks.useSyncExternalStore(...a) }
-  window.__hooks = { useRef: () => ({ current: null }), useSyncExternalStore() {} } // a case may swap in working versions to run the pane component by hand
+  window.__react = { Fragment: 'FRAGMENT', useEffect: (...a) => window.__hooks.useEffect(...a), useLayoutEffect() {}, useRef: (...a) => window.__hooks.useRef(...a), useSyncExternalStore: (...a) => window.__hooks.useSyncExternalStore(...a) }
+  window.__hooks = { useRef: () => ({ current: null }), useSyncExternalStore() {}, useEffect() {} } // a case may swap in working versions to run the pane component by hand
   window.__jsxrt = { jsx: () => null }
   const api = '/api/plugins/hermes-focus'
   const real = (path, opts) => {
@@ -62,7 +63,7 @@ const STUBS = () => {
   }
   window.__real = real
   window.__mkCtx = tag => ({
-    register: s => window.__registered.push(s), addEventListener: (t, ty, fn, o) => t.addEventListener(ty, fn, o), setInterval: () => 0, onDispose: fn => { window.__disposers.push(fn) },
+    register: s => { window.__registered.push(s); return () => { const i = window.__registered.indexOf(s); if (i >= 0) window.__registered.splice(i, 1) } }, addEventListener: (t, ty, fn, o) => t.addEventListener(ty, fn, o), setInterval: () => 0, onDispose: fn => { window.__disposers.push(fn) },
     storage: { get: (k, d) => d, set: () => {} },
     rest: (path, opts) => {
       const call = { path, method: (opts && opts.method) || 'GET', body: opts && opts.body, via: tag, scope: window.__sdk.host.state.profile.get() + '|' + window.__epoch.v, done: false }
@@ -191,6 +192,8 @@ async function client(opts = {}) {
   if (opts.noDot) await page.evaluate(() => { delete window.__sdk.SessionStatusDot })
   if (opts.noHostNotify) await page.evaluate(() => { delete window.__sdk.host.notify })
   if (opts.descJsx) await page.evaluate(() => { window.__jsxrt.jsx = (t, p, k) => ({ t, p, k }) }) // elements as plain descriptors, to read what a slot would render
+  if (opts.shell) await page.evaluate(sh => { document.documentElement.dataset.shell = sh }, opts.shell)
+  if (opts.noReveal) await page.evaluate(() => { delete window.__sdk.host.revealPane })
   if (opts.pane) await page.evaluate(() => { window.__wantPane = true })
   if (opts.noEpochHook) await page.evaluate(() => { delete window.__sdk.useGatewayActivationEpoch; delete window.__sdk.gatewayActivationEpoch; window.__jsxrt.jsx = (t, p, ...ch) => ({ t, p, ch }) })
   await page.addScriptTag({ content: pluginScript() })
@@ -1525,6 +1528,44 @@ async function step(name, fn) {
       await c.ev(() => { const e = window.__t.engine; e.openPrompt('b', 'waiting', 'move') }); await c.page.getByRole('dialog', { name: 'Waiting note' }).waitFor()
       const g = await c.ev(() => { const gh = document.querySelector('.hf-card.ghost'); return { dots: gh.querySelectorAll('[data-hf-dotw],[data-hf-slot]').length, lead: !!gh.querySelector('.hf-lead'), all: document.querySelectorAll('[data-hf-dotw]').length } })
       assert.deepEqual(g, { dots: 0, lead: true, all: 3 }, 'the ghost has an empty lead; the three live dots are untouched'); await inv(c, 'with the ghost shown'); await c.close()
+    })
+
+
+    // ============================================================ P: Desktop 1.0.0 Portal rail row
+    // Portal (<html data-shell="portal">) draws no tab strip for the zone Sessions sits in, so the Focus tab cannot be picked there: the plugin adds a rail row + route that front the pane.
+    const rail = c => c.ev(() => ({ nav: window.__registered.filter(x => x.area === 'sidebar.nav').map(x => ({ id: x.id, ...x.data })), page: window.__registered.filter(x => x.area === 'routes').map(x => ({ id: x.id, path: x.data.path, hasRender: typeof x.render === 'function' })), pane: window.__registered.filter(x => x.area === 'panes').length, palette: window.__registered.filter(x => x.area === 'palette').length }))
+    await step('P1 portal: one "Focus" rail row (codicon target, /hermes-focus) and its route are registered; the route fronts the Focus pane and returns to the chat view', async () => {
+      const c = await mk({ shell: 'portal', descJsx: true }); await c.until(() => window.__t.engine.status === 'ready')
+      assert.deepEqual(await rail(c), { nav: [{ id: 'rail-nav', path: '/hermes-focus', label: 'Focus', codicon: 'target' }], page: [{ id: 'rail-page', path: '/hermes-focus', hasRender: true }], pane: 1, palette: 2 })
+      const r = await c.ev(() => {
+        window.__hooks.useEffect = f => { f() }
+        const page = window.__registered.find(x => x.area === 'routes'), el = page.render()
+        const before = [window.__revealed.length, window.__navigated.length]
+        const out = el.t(el.p) // the route component, run by hand: the effect fronts the pane
+        return { out, before, revealed: window.__revealed.slice(), navigated: window.__navigated.slice() }
+      })
+      assert.equal(r.out, null); assert.deepEqual(r.before, [0, 0]); assert.deepEqual(r.revealed, ['hermes-focus:pane']); assert.deepEqual(r.navigated, ['/'])
+      await c.close()
+    })
+    await step('P2 classic (and a Desktop without data-shell): no rail row, no route; the Focus tab registration is unchanged', async () => {
+      for (const shell of ['classic', null]) {
+        const c = await mk(shell ? { shell } : {}); await c.until(() => window.__t.engine.status === 'ready')
+        assert.deepEqual(await rail(c), { nav: [], page: [], pane: 1, palette: 2 }, 'shell ' + shell); await c.close()
+      }
+    })
+    await step('P3 flipping shells at runtime adds and removes the rail row and route (MutationObserver on <html data-shell>), never twice; disposal removes them and stops the observer', async () => {
+      const c = await mk({ shell: 'classic' }); await c.until(() => window.__t.engine.status === 'ready')
+      const flip = async v => { await c.ev(v => { if (v) document.documentElement.dataset.shell = v; else delete document.documentElement.dataset.shell }, v); await sleep(60); const r = await rail(c); return r.nav.length + '/' + r.page.length }
+      assert.equal(await flip('portal'), '1/1'); assert.equal(await flip('portal'), '1/1'); assert.equal(await flip('classic'), '0/0')
+      assert.equal(await flip('portal'), '1/1'); assert.equal(await flip(null), '0/0'); assert.equal(await flip('portal'), '1/1')
+      await c.ev(() => window.__disposers.forEach(f => f())); await sleep(60)
+      assert.deepEqual((await rail(c)).nav, [], 'disposal removed the row'); assert.deepEqual((await rail(c)).page, [])
+      assert.equal(await flip('classic'), '0/0'); assert.equal(await flip('portal'), '0/0', 'after disposal the observer is gone: a flip does not bring the row back')
+      await c.close()
+    })
+    await step('P4 portal on a Desktop that cannot front a pane (no host.revealPane) gets no dead rail row', async () => {
+      const c = await mk({ shell: 'portal', noReveal: true }); await c.until(() => window.__t.engine.status === 'ready')
+      assert.deepEqual(await rail(c), { nav: [], page: [], pane: 1, palette: 2 }); await c.close()
     })
 
     // ============================================================ package guard

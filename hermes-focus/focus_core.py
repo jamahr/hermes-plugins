@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 PLUGIN_ID = "hermes-focus"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 STATUSES = ("now", "waiting", "snoozed", "backlog")
 DAY = 86_400_000
 NOTE_MAX = {"waiting": 90, "backlog": 120}

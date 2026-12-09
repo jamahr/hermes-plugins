@@ -6,7 +6,7 @@ import * as SDK from '@hermes/plugin-sdk'
 import { Fragment, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { jsx } from 'react/jsx-runtime'
 
-const { host, PANES_AREA, PALETTE_AREA, SESSION_ROW_AREAS, useGatewayActivationEpoch, useValue } = SDK
+const { host, PANES_AREA, PALETTE_AREA, SESSION_ROW_AREAS, ROUTES_AREA, SIDEBAR_NAV_AREA, useGatewayActivationEpoch, useValue } = SDK
 // Scope fencing needs the activation epoch. A Desktop SDK that does not export the hook cannot be fenced, so the pane says so
 // instead of running with an epoch that never changes.
 const SUPPORTED = typeof useGatewayActivationEpoch === 'function' && typeof SDK.gatewayActivationEpoch === 'function'
@@ -1715,6 +1715,14 @@ function RowGlyph({ sessionId }) {
   return jsx(Fragment, { children: [marker, jsx('span', { key: 'g', className: 'hf-glyph', title: label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), 'aria-label': label.replace(/ \u00b7 \u00b7 /g, ' \u00b7 '), role: 'img', dangerouslySetInnerHTML: { __html: ic('focus') } })] })
 }
 
+// Redesign (Portal) shell: the zone that holds Sessions draws no tab strip while Sessions is its active pane (Desktop
+// app/redesign/portal-zone-stripless.ts classifyPortalZone: active === 'sessions' -> 'sessions' -> stripVisible:false), so the
+// Focus tab docked beside it cannot be picked. This route only fronts the pane and returns to the chat view; the rail row opens it.
+function RevealFocus() {
+  useEffect(() => { host.revealPane(`${ID}:pane`); host.navigate('/') }, [])
+  return null
+}
+
 export default {
   id: ID, name: 'Focus',
   register(context) {
@@ -1740,6 +1748,19 @@ export default {
     ctx.register({ id: 'cmd-add', area: PALETTE_AREA, data: { id: 'hermes-focus.add', label: 'Add this chat to Focus', keywords: ['focus', 'triage', 'now', 'waiting', 'snooze', 'backlog'], run: () => mine.addFocused() } })
     ctx.register({ id: 'cmd-move', area: PALETTE_AREA, data: { id: 'hermes-focus.move', label: 'Move this chat in Focus\u2026', keywords: ['focus', 'triage', 'waiting', 'snooze', 'backlog'], run: () => mine.moveFocused() } })
     ctx.register({ id: 'row', area: SESSION_ROW_AREAS.trailing, data: { render: ({ sessionId }) => jsx(RowGlyph, { sessionId }) } })
+    // Portal shell only; re-evaluated when the user flips shells (the host mirrors it on <html data-shell>).
+    let railOff = null
+    const syncRail = () => {
+      const portal = document.documentElement.dataset.shell === 'portal' && typeof host.revealPane === 'function' && !!ROUTES_AREA && !!SIDEBAR_NAV_AREA
+      if (portal && !railOff) {
+        const page = ctx.register({ id: 'rail-page', area: ROUTES_AREA, data: { path: '/hermes-focus' }, render: () => jsx(RevealFocus, {}) })
+        const nav = ctx.register({ id: 'rail-nav', area: SIDEBAR_NAV_AREA, data: { path: '/hermes-focus', label: 'Focus', codicon: 'target' } })
+        railOff = () => { page(); nav() }
+      } else if (!portal && railOff) { railOff(); railOff = null }
+    }
+    syncRail()
+    const shellWatch = new MutationObserver(syncRail); shellWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-shell'] })
+    un.push(() => shellWatch.disconnect(), () => { if (railOff) railOff() })
     for (const a of [host.state && host.state.connectionId, host.state && host.state.profile]) {
       if (a && typeof a.subscribe === 'function') { const off = a.subscribe(() => { mine.syncScope() }); if (typeof off === 'function') un.push(off) }
     }

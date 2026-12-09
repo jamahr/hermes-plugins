@@ -1,5 +1,5 @@
 name: hermes-focus
-version: 0.3.0
+version: 0.3.1
 description: "FOCUS: a sidebar tab that triages your chat sessions into Now, Waiting, Snoozed and Backlog, with drag and drop, required notes, snooze that returns to Now, and optional one-line summaries (off until you turn them on)."
 author: jamahr
 kind: standalone

@@ -32,7 +32,7 @@ You need Hermes Desktop connected to a Hermes backend that you can restart. Deve
 2. In the single repository field enter `jamahr/hermes-plugins/hermes-focus` (equivalently `https://github.com/jamahr/hermes-plugins#hermes-focus`). The segment after the repository is the subdirectory; there is no separate subdirectory field.
 3. Review the unverified plugin, select **both** targets (**Desktop UI**, the tab on your Mac, and **Agent plugin**, the server half with the state file and API), then install. If the server half is already installed, uncheck **Agent plugin** and do not force-reinstall it.
 4. Enable **Focus** in the Desktop UI column and enable the agent plugin for your profile, then restart the process that hosts the Hermes dashboard API (the dashboard or gateway process you normally run; it is the one that serves `/api/plugins/...`) once so the new Python code loads. The settings file is read on every request and needs no restart.
-5. The **FOCUS** tab appears next to BOTS. Right-click the tab strip to hide or show it. Press **+** to add a first chat. Summaries are off; the tab says so once, at the top.
+5. The **FOCUS** tab appears next to BOTS (classic shell). In the redesigned **Portal** shell of Hermes Desktop 1.0.0 there is no tab strip beside Chats, so Focus gets its own **Focus** row in the left rail instead (see [Desktop 1.0.0 (Portal shell)](#desktop-100-portal-shell)). Right-click the tab strip to hide or show the tab. Press **+** to add a first chat. Summaries are off; the tab says so once, at the top.
 
 **Server half only** (the API without the tab; for a headless backend or for testing). Use the Hermes home you actually run: `HERMES_HOME` (a named profile has its own, and then use `hermes -p <profile> …`).
 
@@ -74,6 +74,12 @@ Then restart the process that hosts the dashboard API. The Desktop half cannot b
 - **Ways to add a chat.** The `+` button (search your recent chats), the command palette (**Add this chat to Focus**, **Move this chat in Focus…**) the **Move to…** menu, or **Focus ›** in a Sessions row's own right-click menu (right after **Appearance ›**; Now adds the chat at once, Waiting…, Snoozed… and Backlog… open the same prompt as everywhere else). Rows in Sessions that are already in Focus carry a small target glyph. Nothing is ever added automatically.
 
 ![A card's menu open on Move to…, listing the four sections.](docs/images/05-card-menu.png)
+
+## Desktop 1.0.0 (Portal shell)
+
+Hermes Desktop 1.0.0 has two shells. **Classic** is unchanged: Focus is a tab docked next to Sessions and Bots. The redesigned **Portal** shell (`<html data-shell="portal">`) draws no tab strip for the zone that holds Chats while Chats is its active pane, so a tab docked there can't be clicked. Since 0.3.1, in Portal only, the plugin adds a **Focus** row (codicon `target`, route `/hermes-focus`) to the left rail. Clicking it fronts the Focus pane in that zone. A "Chats | Focus" strip then appears, and its **Chats** tab brings the chat list back. ⌘K → *Toggle Focus tab* still works in both shells.
+
+The row follows the shell: if you switch shells at runtime it is added or removed without a reload. Classic gets no extra row. A Desktop that cannot front a pane (no `host.revealPane`) gets no row either.
 
 ## Configuration
 
@@ -184,7 +190,7 @@ node tests/e2e/visual.cjs --width 320       # seeded visual states, geometry and
 node tests/e2e/dot.cjs                      # 11 steps: the real SessionStatusDot in every card (unread and read driven through the SDK), title x equal to a Sessions row's, icon alignment, drag, collapse, Undo, hover vs keyboard focus, no console errors; also --dark, --touch
 node tests/e2e/extras.cjs                   # widths 240 to 360 (palette and Sessions-glyph steps need real sessions)
 node tests/e2e/extras.cjs --touch           # touch hold-drag and swipe
-node tests/renderer/renderer.cjs            # 77 cases: the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates, and the status-dot hand-over with a stubbed dot and React (also run by pytest)
+node tests/renderer/renderer.cjs            # 81 cases (incl. the Portal rail row, P1-P4): the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates, and the status-dot hand-over with a stubbed dot and React (also run by pytest)
 tests/e2e/run_all.sh                        # all of the above in order (both widths, light and dark): 14 suites
 node tests/e2e/shoot.cjs /tmp/focus-pictures   # remake the pictures in docs/images/ from the fixture
 node scripts/make_cover.cjs                 # remake docs/cover.png (1280x640 social-preview card; needs CHROME_BIN)
@@ -215,6 +221,7 @@ Run it with the Python that runs Hermes (not under pytest: Hermes refuses real c
 
 **There is no FOCUS tab.**
 The Desktop half is not installed or not enabled. Repeat steps 3 and 4 of the quick start with **Desktop UI** selected, then press **Rescan** on the Plugins page (or restart the app).
+In the redesigned Portal shell of Desktop 1.0.0 there is no tab; look for the **Focus** row in the left rail (Focus 0.3.1 or newer).
 
 **The pane says "Couldn't load Focus".**
 The Desktop cannot reach the server half. Check that the agent plugin is installed and enabled for your profile and that the backend was restarted after installing. `GET /api/plugins/hermes-focus/health` should answer `{"ok": true, …}`.
