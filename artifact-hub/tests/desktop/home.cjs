@@ -29,7 +29,7 @@ function expand(n) { if (n == null || n === false || typeof n !== 'object') retu
 function all(n) { if (!n || typeof n !== 'object') return []; if (Array.isArray(n)) return n.flatMap(all); return [n,...all(n.props?.children)] }
 function text(n) { if (n == null || n === false) return ''; if (typeof n !== 'object') return String(n); if(Array.isArray(n)) return n.map(text).join(''); return text(n.props?.children) }
 let tree = expand(render())
-assert(text(tree).includes('Library')); assert(!text(tree).includes('Artifacts')); assert(text(tree).includes('Fixture artifact')); assert(text(tree).includes('Fixture space')); assert(text(tree).includes('Public'))
+assert(text(tree).includes('Artifacts')); assert(!text(tree).includes('Library')); assert(text(tree).includes('Fixture artifact')); assert(text(tree).includes('Fixture space')); assert(text(tree).includes('Public'))
 all(tree).find(n=>n.type==='button' && text(n).includes('Fixture artifact')).props.onClick()
 tree=expand(render()); let f=all(tree).find(n=>n.type===frame)
 assert(f && f.props.src.startsWith('data:text/html')); assert(decodeURIComponent(f.props.src).includes('Artifact fixture'))
@@ -37,10 +37,10 @@ all(tree).find(n=>n.type===button && text(n)==='Open in web').props.onClick(); a
 location.hash='#/artifact-hub'; tree=expand(render())
 all(tree).find(n=>n.type==='button' && text(n).includes('Fixture space')).props.onClick()
 assert.equal(location.hash,'#/spaces?space=desk','a Space opens the hermes-spaces page (native Ask/Approve)')
-// hermes-spaces switched off in this window -> read-only fallback view inside the Library route
+// hermes-spaces switched off in this window -> read-only fallback view inside the Artifacts route
 decisions['hermes-spaces']=false; location.hash='#/artifact-hub'; tree=expand(render())
 all(tree).find(n=>n.type==='button' && text(n).includes('Fixture space')).props.onClick()
 assert.equal(location.hash,'#/artifact-hub?space=desk')
 tree=expand(render()); f=all(tree).find(n=>n.type===frame)
 assert(f && decodeURIComponent(f.props.src).includes('Space fixture'))
-console.log('PASS Library page, no pane, cards, artifact frame, web link, space -> /spaces (fallback read-only)')
+console.log('PASS Artifacts page, no pane, cards, artifact frame, web link, space -> /spaces (fallback read-only)')

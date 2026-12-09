@@ -12,7 +12,7 @@ const go = (kind, id) => host.navigate(kind ? `${BASE}?${kind}=${enc(id)}` : BAS
 // Other plugins' routes and sidebar rows (ids are the REGISTERED ids: ctx.register namespaces them `${pluginId}:${id}`).
 const SPACES_ROUTE = '/spaces', MAC_CHECKER_ROUTE = '/mac-checker'
 const NAV_ID = `${ID}:nav`, SPACES_NAV = 'hermes-spaces:nav', MAC_CHECKER_NAV = 'mac-checker:nav'
-// Core rows first so a preference `order` never reshuffles them; the Library row goes right after Messaging.
+// Core rows first so a preference `order` never reshuffles them; the Artifacts row goes right after Messaging.
 const NAV_ORDER = ['new-session', 'capabilities', 'messaging', NAV_ID]
 const NAV_DEFAULTS = { showSpaces: false, showMacChecker: false }
 const pluginOn = id => { try { return host.pluginDecisions?.get?.()?.[id] !== false } catch { return true } }
@@ -25,7 +25,7 @@ function openSpace(id) {
     ctx.setTimeout?.(() => { if (!String(window.location.hash).startsWith(`#${SPACES_ROUTE}`)) go('space', id) }, 600)
   } catch { go('space', id) }
 }
-// ---- Sidebar preferences (SIDEBAR_NAV_PREFS_AREA): hide the Spaces and Mac checker rows, put Library after Messaging ----
+// ---- Sidebar preferences (SIDEBAR_NAV_PREFS_AREA): hide the Spaces and Mac checker rows, put Artifacts after Messaging ----
 let navPrefs = { ...NAV_DEFAULTS }, disposePrefs = () => {}
 const navListeners = new Set()
 const prefsArea = () => sdk?.SIDEBAR_NAV_PREFS_AREA // missing on older desktops: feature-detected, never a named import
@@ -101,9 +101,9 @@ function Home() {
   const [query, setQuery] = useState(''), [filter, setFilter] = useState('All')
   const a = useQuery({ queryKey: [ID, epoch, profile, 'items'], queryFn: () => rest('/desktop/items'), refetchInterval: 30000 })
   const s = useQuery({ queryKey: [ID, epoch, profile, 'spaces'], queryFn: () => rest('/desktop/spaces'), refetchInterval: 30000 })
-  const page = body => jsxs('main', { className: 'w-full max-w-5xl overflow-auto p-8', children: [jsx('h1', { className: 'text-xl font-semibold', children: 'Library' }), body, jsx(SidebarSettings, {})] })
-  if (a.isLoading || s.isLoading) return page(jsx(EmptyState, { title: 'Loading Library…' }))
-  if (a.error || s.error) return page(jsx(EmptyState, { title: 'Library unavailable', description: errorText(a.error || s.error) }))
+  const page = body => jsxs('main', { className: 'w-full max-w-5xl overflow-auto p-8', children: [jsx('h1', { className: 'text-xl font-semibold', children: 'Artifacts' }), body, jsx(SidebarSettings, {})] })
+  if (a.isLoading || s.isLoading) return page(jsx(EmptyState, { title: 'Loading Artifacts…' }))
+  if (a.error || s.error) return page(jsx(EmptyState, { title: 'Artifacts unavailable', description: errorText(a.error || s.error) }))
   const match = x => `${x.title || ''} ${x.status_call || ''}`.toLowerCase().includes(query.toLowerCase())
   const items = (a.data?.items || []).filter(match), spaces = (s.data?.spaces || []).filter(match)
   const section = (title, rows) => rows.length ? jsxs('section', { className: 'mt-6', children: [jsx('h2', { className: 'mb-3 text-sm font-semibold', children: title }), jsx('div', { className: 'grid gap-3', style: { gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))' }, children: rows.map(item => jsx(Card, { item }, item.id)) })] }) : null
@@ -167,15 +167,16 @@ function Space({ id }) {
   ] })
 }
 export default {
-  id: ID, name: 'Library',
+  id: ID, name: 'Artifacts',
   register(context) {
     ctx = context
     ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: BASE }, render: () => jsx(App, {}) })
-    // One ordinary sidebar row (the SESSIONS | BOTS | ARTIFACTS tab slot is reserved for another plugin). Named Library
-    // because core Hermes already has an 'Artifacts' row.
-    ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: BASE, label: 'Library', codicon: 'library' } })
+    // One ordinary sidebar row (the SESSIONS | BOTS | ARTIFACTS tab slot is reserved for another plugin). Named Artifacts (Desktop v1.0.0's
+    // redesign renamed the core Artifacts page to Library; classic mode still has a core 'Artifacts' row).
+    // The codicon stays 'library' (core's own row uses 'files').
+    ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: BASE, label: 'Artifacts', codicon: 'library' } })
     loadNavPrefs(); applyNavPrefs()
-    ctx.register({ id: 'open', area: PALETTE_AREA, data: { id: 'artifact-hub.open', label: 'Open Library', keywords: ['library', 'artifacts', 'spaces', 'desk', 'pages', 'decks'], run: () => go() } })
+    ctx.register({ id: 'open', area: PALETTE_AREA, data: { id: 'artifact-hub.open', label: 'Open Artifacts', keywords: ['library', 'artifacts', 'artifact hub', 'spaces', 'desk', 'pages', 'decks'], run: () => go() } })
     // Hidden sidebar rows stay reachable here. Spaces already registers its own 'Open Spaces' entry; Mac checker has none.
     ctx.register({ id: 'open-mac-checker', area: PALETTE_AREA, when: () => pluginOn('mac-checker'), data: { id: 'artifact-hub.open-mac-checker', label: 'Open Mac checker', keywords: ['mac', 'checker', 'mac checker', 'evidence'], run: () => host.navigate(MAC_CHECKER_ROUTE) } })
   }

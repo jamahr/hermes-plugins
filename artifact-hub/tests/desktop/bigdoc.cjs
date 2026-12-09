@@ -1,4 +1,4 @@
-// An artifact bigger than Chromium's 2 MiB URL limit must still render in the desktop Library.
+// An artifact bigger than Chromium's 2 MiB URL limit must still render in the desktop Artifacts page.
 // Mounts the real desktop module with the SDK's real SandboxedFrame (when the Hermes source is on
 // this machine) in headless Chromium and proves: the pre-fix always-inline data: URL is blank for a
 // 3 MB page, the shipped plugin renders it, the page's meta CSP still applies, a small page stays

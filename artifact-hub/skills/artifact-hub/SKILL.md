@@ -1,7 +1,7 @@
 ---
 name: artifact-hub
 description: Use when making HTML pages, decks or explainers. Publish.
-version: 0.2.3
+version: 0.3.0
 ---
 
 # Artifact hub

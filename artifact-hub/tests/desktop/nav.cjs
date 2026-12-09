@@ -1,4 +1,4 @@
-// Library sidebar row + sidebar preferences: registration contract, prefs arbitration, switches, palette, Space navigation.
+// Artifacts sidebar row + sidebar preferences: registration contract, prefs arbitration, switches, palette, Space navigation.
 const fs = require('fs'), assert = require('assert'), vm = require('vm'), path = require('path')
 let code = fs.readFileSync(path.join(__dirname, '../../desktop/plugin.js'), 'utf8')
 code = code.replace(/^import .*$/gm, '').replace('export default {', 'globalThis.plugin = {')
@@ -51,7 +51,7 @@ assert(!all_.some(c => c.area === 'panes'), 'no PANES_AREA registration (no ARTI
 assert(!h.history.some(c => c.area === 'panes'))
 const navs = all_.filter(c => c.area === 'sidebar.nav')
 assert.equal(navs.length, 1, 'exactly one sidebar row')
-assert.deepStrictEqual({...navs[0].data}, {path: '/artifact-hub', label: 'Library', codicon: 'library'})
+assert.deepStrictEqual({...navs[0].data}, {path: '/artifact-hub', label: 'Artifacts', codicon: 'library'})
 assert.equal(navs[0].id, 'nav')
 assert.equal(h.plugin.id, 'artifact-hub')
 
@@ -73,19 +73,20 @@ const codiconCss = process.env.HERMES_CODICON_CSS || (() => { try { return requi
 if (codiconCss && fs.existsSync(codiconCss)) assert(fs.readFileSync(codiconCss, 'utf8').includes('.codicon-library:before'), 'codicon "library" exists')
 else console.log('note: codicon.css not found, icon existence not checked')
 
-// --- prefs: default hides exactly the two rows; Library right after messaging ---
+// --- prefs: default hides exactly the two rows; Artifacts right after messaging ---
 const p0 = prefs(h)
 assert(p0, 'one SIDEBAR_NAV_PREFS_AREA contribution')
 assert.equal(h.history.filter(c => c.area === 'sidebarNav.prefs').length, 1)
 assert.deepStrictEqual([...p0.data.hide].sort(), ['hermes-spaces:nav', 'mac-checker:nav'])
-assert.equal(p0.data.order.indexOf('artifact-hub:nav'), p0.data.order.indexOf('messaging') + 1, 'Library sits right after messaging')
+assert.equal(p0.data.order.indexOf('artifact-hub:nav'), p0.data.order.indexOf('messaging') + 1, 'Artifacts sits right after messaging')
 assert.deepStrictEqual([...p0.data.order], ['new-session', 'capabilities', 'messaging', 'artifact-hub:nav'])
-assert(!p0.data.hide.includes('capabilities') && !p0.data.hide.includes('artifact-hub:nav'), 'never hides Plugins or Library itself')
+assert(!p0.data.hide.includes('capabilities') && !p0.data.hide.includes('artifact-hub:nav'), 'never hides Plugins or Artifacts itself')
 
-// --- palette: Library, plus Mac checker (Spaces already registers its own) ---
+// --- palette: Artifacts, plus Mac checker (Spaces already registers its own) ---
 const pal = [...h.live.values()].filter(c => c.area === 'palette').map(c => c.data)
 const lib = pal.find(d => d.id === 'artifact-hub.open')
-assert.equal(lib.label, 'Open Library')
+assert.equal(lib.label, 'Open Artifacts')
+assert(![...h.live.values()].some(c => /library/i.test(String(c.data?.label || ''))), 'no user-visible label says Library (only the search keyword remains)')
 for (const k of ['library', 'artifacts', 'spaces', 'desk', 'pages', 'decks']) assert(lib.keywords.includes(k), 'keyword ' + k)
 lib.run(); assert.equal(h.navigated.at(-1), '/artifact-hub')
 const mac = pal.find(d => d.label === 'Open Mac checker'); assert(mac, 'palette entry for the hidden Mac checker row')
@@ -119,10 +120,10 @@ h = load({stored: {showSpaces: true, showMacChecker: false}})
 assert.deepStrictEqual([...prefs(h).data.hide], ['mac-checker:nav'])
 for (const bad of ['x', 5, null, {showSpaces: 'yes'}]) assert.deepStrictEqual([...prefs(load({stored: bad})).data.hide].sort(), ['hermes-spaces:nav', 'mac-checker:nav'])
 
-// --- older desktop without SIDEBAR_NAV_PREFS_AREA: no prefs contribution, no crash, Library row still there ---
+// --- older desktop without SIDEBAR_NAV_PREFS_AREA: no prefs contribution, no crash, Artifacts row still there ---
 h = load({prefsArea: false})
 assert(!prefs(h) && ![...h.live.values()].some(c => c.area === 'sidebarNav.prefs'))
-assert([...h.live.values()].some(c => c.area === 'sidebar.nav' && c.data.label === 'Library'))
+assert([...h.live.values()].some(c => c.area === 'sidebar.nav' && c.data.label === 'Artifacts'))
 t = h.home(); assert(text(t).includes('cannot hide sidebar rows'))
 box(t, 'Show Spaces in sidebar').props.onChange({target: {checked: true}}) // must not throw
 assert(![...h.live.values()].some(c => c.area === 'sidebarNav.prefs'))
@@ -144,4 +145,4 @@ h.setHash('#/') // router bounced an unknown route
 h.timers.splice(0).forEach(f => f()); assert.equal(h.navigated.at(-1), '/artifact-hub?space=ops', 'read-only fallback when the spaces route is not registered')
 h = load({decisions: {'hermes-spaces': false}}); row = all(h.home()).find(n => n.type === 'button' && text(n).includes('Ops space')); row.props.onClick()
 assert.deepStrictEqual(h.navigated, ['/artifact-hub?space=ops'], 'spaces plugin off: straight to the fallback')
-console.log('PASS nav: Library row, no pane, prefs hide exactly spaces+mac-checker nav ids, order after messaging, switches re-contribute, palette, Space -> /spaces')
+console.log('PASS nav: Artifacts row, no pane, prefs hide exactly spaces+mac-checker nav ids, order after messaging, switches re-contribute, palette, Space -> /spaces')
