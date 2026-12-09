@@ -171,12 +171,25 @@ export default {
   register(context) {
     ctx = context
     ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: BASE }, render: () => jsx(App, {}) })
-    // One ordinary sidebar row (the SESSIONS | BOTS | ARTIFACTS tab slot is reserved for another plugin). Named Artifacts (Desktop v1.0.0's
-    // redesign renamed the core Artifacts page to Library; classic mode still has a core 'Artifacts' row).
-    // The codicon stays 'library' (core's own row uses 'files').
-    ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: BASE, label: 'Artifacts', codicon: 'library' } })
+    // One ordinary sidebar row (the SESSIONS | BOTS | ARTIFACTS tab slot is reserved for another plugin). Desktop v1.0.0 names its
+    // own page 'Library' in the redesign (Portal) shell and 'Artifacts' in classic, so the label follows the shell
+    // (<html data-shell>): Portal 'Artifacts' (the built-in row there is 'Library'), classic 'Artifact Hub' (core already has an
+    // 'Artifacts' row). Re-registered when the user flips shells. The codicon stays 'library' (core's own row uses 'files').
+    let navOff = [], navKey = null
+    const syncNav = () => {
+      const label = document.documentElement?.dataset?.shell === 'portal' ? 'Artifacts' : 'Artifact Hub'
+      if (label === navKey) return
+      navKey = label; navOff.forEach(f => { try { f() } catch { /* gone */ } })
+      navOff = [
+        ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: BASE, label, codicon: 'library' } }),
+        ctx.register({ id: 'open', area: PALETTE_AREA, data: { id: 'artifact-hub.open', label: 'Open ' + label, keywords: ['library', 'artifacts', 'artifact hub', 'spaces', 'desk', 'pages', 'decks'], run: () => go() } })
+      ].filter(f => typeof f === 'function')
+    }
+    syncNav()
+    const shellWatch = typeof MutationObserver === 'function' && document.documentElement ? new MutationObserver(syncNav) : null
+    shellWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-shell'] })
+    ctx.onDispose?.(() => { shellWatch?.disconnect(); navOff.forEach(f => { try { f() } catch { /* gone */ } }); navOff = [] })
     loadNavPrefs(); applyNavPrefs()
-    ctx.register({ id: 'open', area: PALETTE_AREA, data: { id: 'artifact-hub.open', label: 'Open Artifacts', keywords: ['library', 'artifacts', 'artifact hub', 'spaces', 'desk', 'pages', 'decks'], run: () => go() } })
     // Hidden sidebar rows stay reachable here. Spaces already registers its own 'Open Spaces' entry; Mac checker has none.
     ctx.register({ id: 'open-mac-checker', area: PALETTE_AREA, when: () => pluginOn('mac-checker'), data: { id: 'artifact-hub.open-mac-checker', label: 'Open Mac checker', keywords: ['mac', 'checker', 'mac checker', 'evidence'], run: () => host.navigate(MAC_CHECKER_ROUTE) } })
   }

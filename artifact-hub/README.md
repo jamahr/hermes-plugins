@@ -4,7 +4,7 @@ A dashboard and desktop home for published HTML artifacts and Hermes Spaces. Art
 
 ## Mac desktop app
 
-The plugin installs straight from this repository. It adds one **Artifacts** row to the left sidebar (right after Messaging). The row opens a page listing your pinned and recent pages and decks and your Spaces. Clicking a Space opens it in the Spaces page, so Ask and Approve work there. Press ⌘K and run *Open Artifacts* to reach it from anywhere. There is no sidebar tab: the SESSIONS | BOTS | tab slot is left free for another plugin. Hermes Desktop 1.0.0's redesigned shell renamed its own built-in Artifacts page to *Library*, so this plugin's row now takes the name *Artifacts*. In the classic shell, core still has its own *Artifacts* row, so two rows with that name can appear there; this plugin's row is the one that opens `/artifact-hub`. (Earlier versions called this row *Library*; searching *library* in ⌘K still finds it.)
+The plugin installs straight from this repository. It adds one row to the left sidebar (right after Messaging), named **Artifacts** in the redesigned (Portal) shell and **Artifact Hub** in the classic shell. The row opens a page listing your pinned and recent pages and decks and your Spaces. Clicking a Space opens it in the Spaces page, so Ask and Approve work there. Press ⌘K and run *Open Artifacts* (Portal) or *Open Artifact Hub* (classic) to reach it from anywhere. There is no sidebar tab: the SESSIONS | BOTS | tab slot is left free for another plugin. Why the name depends on the shell: Hermes Desktop 1.0.0's Portal shell renamed its own built-in Artifacts page to *Library*, so the plugin takes *Artifacts* there; the classic shell still has a core *Artifacts* row, so the plugin row is *Artifact Hub* there to avoid two rows with the same name. The label follows `<html data-shell>` and updates if you switch shells. (Earlier versions called this row *Library*; searching *library* in ⌘K still finds it.)
 
 1. In Hermes Desktop, connect to the intended remote backend and open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/artifact-hub` (equivalently `https://github.com/jamahr/hermes-plugins#artifact-hub`). The final segment after the repository is the subdirectory; there is no separate subdirectory field.
@@ -30,7 +30,7 @@ With a remote backend, the app's Update button in Capabilities → Plugins refre
 2. Open **Advanced → Force reinstall (replace if already installed)**, then press Install.
 3. Restart the app (or press **Rescan** on the Plugins page; or ⌘K → *Reload desktop plugins*) so the new row loads.
 
-Upgrading from 0.2.1 removes the ARTIFACTS sidebar tab and adds the Artifacts row. Upgrading from 0.2.x renames that row from *Library* to *Artifacts* (see CHANGELOG.md).
+Upgrading from 0.2.1 removes the ARTIFACTS sidebar tab and adds the Artifacts row. Upgrading from 0.2.x renames that row from *Library* to *Artifacts* (Portal shell) or *Artifact Hub* (classic shell); see CHANGELOG.md.
 
 ## Limits
 
