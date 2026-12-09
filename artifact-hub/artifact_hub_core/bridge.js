@@ -330,21 +330,81 @@
       if (!commentMode) return;
       var t = pickTarget(ev);
       if (!t) return;
+      if (cuControl(ev)) { if (outline) outline.style.display = "none"; hoverEl = null; return; }
       hoverEl = t;
       ensureHost();
       var r = t.getBoundingClientRect();
       outline.style.cssText = "display:block;left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px;height:" + r.height + "px";
     }
+    // ---- Desk quick replies ----
+    // The viewer decides per page (window.__artifactHubQr, set in the head only for dated, un-archived Desk items) and the
+    // page's [data-qr] buttons ship hidden. A tap/click on a visible one sends ONE "qrsend" message (reply text + the anchor
+    // of its enclosing tr[id], the same shape as a row pick); the viewer posts the comment. Works with comment mode on or
+    // off. Touch: no preventDefault anywhere, so the browser's own click fires. One send per row per 2 s.
+    var QR_ON = !!window.__artifactHubQr, QR_GUARD_MS = 2000, qrLast = {};
+    if (QR_ON) { try { root.classList.add("qr-ready"); } catch (e) {} }
+    function qrButton(ev) {
+      if (!QR_ON) return null;
+      var t = ev.target;
+      if (t && t.nodeType !== 1) t = t.parentElement;
+      var b = t && t.closest ? t.closest("[data-qr]") : null;
+      if (!b || isHost(b) || b.hidden || b.disabled || !norm(b.getAttribute("data-qr")) || !b.closest("tr[id]")) return null;
+      return b;
+    }
+    // Desk Catch up: the page's "Catch up" button (#cu-start) and its bottom panel (#cu: Back / Next / Done) are the page's own
+    // controls, like the quick-reply buttons: with comment mode on, a tap or click in them reaches the page and is no comment pick.
+    // Only on a Desk page the viewer flagged (QR_ON) and only these two exact ids; every other element still picks.
+    function cuControl(ev) {
+      if (!QR_ON) return false;
+      var t = ev.target;
+      if (t && t.nodeType !== 1) t = t.parentElement;
+      try { return !!(t && t.closest && !isHost(t) && t.closest("#cu, #cu-start")); } catch (e) { return false; }
+    }
+    // The viewer's own comment bar (.cbar, ~70 px from the bottom, over the frame) covers the bottom of the page while comment mode is
+    // on, and with it the Catch up panel's Back / Next buttons. So on a flagged Desk page the panel sits above that bar in comment mode:
+    // html.ah-commenting is set with the mode and one rule lifts #cu. (104px = the bar's 58 + 12 + a phone's bottom inset, with room.)
+    if (QR_ON) {
+      try {
+        var cuStyle = doc.createElement("style"); cuStyle.setAttribute("data-artifact-hub", "cu-lift");
+        cuStyle.textContent = "html.ah-commenting #cu{bottom:calc(104px + env(safe-area-inset-bottom))!important}";
+        (doc.head || root).appendChild(cuStyle);
+      } catch (e) {}
+    }
+    // a control that belongs to the page (quick reply or Catch up): comment mode leaves its events alone
+    function pageControl(ev) { return !!(qrButton(ev) || cuControl(ev)); }
+    // text of the row as the Desk record has it: the generated "-g" cell (chips, answered state) is not part of the record
+    function rowText(tr) {
+      var parts = [], kids = tr.children || [];
+      for (var i = 0; i < kids.length; i++) if (!/-g$/.test(kids[i].id || "")) parts.push(kids[i].innerText || kids[i].textContent || "");
+      return norm(parts.join(" ")).slice(0, 120) || textOf(tr);
+    }
+    function onQrClick(ev) {
+      try {
+        var b = qrButton(ev);
+        if (!b) return;
+        var tr = b.closest("tr[id]"), now = Date.now();
+        if (qrLast[tr.id] && now - qrLast[tr.id] < QR_GUARD_MS) return; // double tap
+        qrLast[tr.id] = now;
+        var a = anchorFor(tr, ev.detail > 0 ? ev : { clientX: tr.getBoundingClientRect().left, clientY: tr.getBoundingClientRect().top });
+        a.text = rowText(tr);
+        send("qrsend", { text: String(b.getAttribute("data-qr")).slice(0, 60), anchor: a, row: tr.id });
+        b.classList.add("qr-sent");
+        setTimeout(function () { try { b.classList.remove("qr-sent"); } catch (e) {} }, QR_GUARD_MS);
+      } catch (e) {}
+    }
+
     function swallow(ev) {
       if (!commentMode) return;
       var t = pickTarget(ev);
       if (!t) return;
+      if (pageControl(ev)) return; // a quick-reply button or the Catch up controls are not a comment pick
       ev.preventDefault(); ev.stopPropagation(); if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
     }
     function onClick(ev) {
       if (!commentMode) return;
       var t = pickTarget(ev);
       if (!t) return;
+      if (pageControl(ev)) return; // quick reply: handled by onQrClick; Catch up: the page's own click handler
       ev.preventDefault(); ev.stopPropagation(); if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
       if (Date.now() - lastTouchPick < 600) return; // the click synthesized after a touch pick: already sent
       send("pick", { anchor: anchorFor(t, ev), rect: rectOf(t) });
@@ -362,6 +422,7 @@
         if (!commentMode) return;
         var t = pickTarget(ev);
         if (!t) return; // pins / markers: their own click handler deals with it
+        if (pageControl(ev)) return; // quick-reply button / Catch up control: leave the touch alone, the browser's click does the work
         var c = ev.changedTouches && ev.changedTouches[0];
         if (c && ev.touches && ev.touches.length === 1) touchStartInfo = { x: c.clientX, y: c.clientY, at: Date.now(), target: t, moved: false };
         stopOnly(ev); // never preventDefault here: that would block scrolling
@@ -380,6 +441,7 @@
         if (!commentMode) return;
         var t = pickTarget(ev);
         if (!t) return;
+        if (pageControl(ev)) return;
         var c = ev.changedTouches && ev.changedTouches[0];
         var tap = s && c && !s.moved && ev.touches.length === 0 && Date.now() - s.at < TAP_MS &&
           Math.abs(c.clientX - s.x) < TAP_MOVE && Math.abs(c.clientY - s.y) < TAP_MOVE;
@@ -392,6 +454,7 @@
     function onTouchCancel() { touchStartInfo = null; }
     function setMode(on) {
       commentMode = !!on;
+      if (QR_ON) { try { root.classList.toggle("ah-commenting", commentMode); } catch (e) {} }
       ensureHost();
       outline.style.display = "none";
       try { root.style.cursor = commentMode ? "crosshair" : ""; } catch (e) {}
@@ -430,6 +493,7 @@
     doc.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
     doc.addEventListener("touchend", onTouchEnd, true);
     doc.addEventListener("touchcancel", onTouchCancel, true);
+    doc.addEventListener("click", onQrClick, true);
     doc.addEventListener("click", onClick, true);
     doc.addEventListener("click", onLinkClick, false);
     doc.addEventListener("mousemove", onMove, true);

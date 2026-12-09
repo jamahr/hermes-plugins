@@ -3,6 +3,7 @@ import { h, ic, icon, clear, edited, ago, clock, short } from "./util.js";
 import { api, exportUrl, viewerUrl, manifestUrl, iconUrl, loginUrl } from "./api.js";
 import { openSheet, openPopover, closePopover, confirmSheet, toast, isPhone, copyText } from "./ui.js";
 import qrcode from "./vendor/qrcode.js";
+import { moveToSheet, splitOut, setCover } from "./deliverables.js";
 
 // ctx: { item, where: "hub"|"viewer", version, navigate(hash), changed(item), refresh(), rename?(), removed(item) }
 
@@ -17,6 +18,7 @@ export function openItemMenu(anchor, ctx) {
     function render() {
       clear(root);
       const it = ctx.item;
+      const multi = !!(it.deliverable && it.deliverable.page_count > 1);
       if (view === "export") {
         root.append(
           h("button", { class: "mi mi-back", role: "menuitem", type: "button", onclick: () => { view = "main"; render(); reposition(); } }, ic("back"), h("span", { class: "mi-label", text: "Export" })),
@@ -42,7 +44,10 @@ export function openItemMenu(anchor, ctx) {
         item("rename", "Rename", run(() => (ctx.rename ? ctx.rename() : renameSheet(ctx)))),
         item("image", "Edit thumbnail", run(() => thumbSheet(ctx))),
         item("copy", "Duplicate", run(() => duplicate(ctx))),
-        item("folder", "Move to…", run(() => moveSheet(ctx))),
+        item("folder", "Move to…", run(() => moveToSheet(ctx))),
+        multi ? item("popout", "Split out", run(() => splitOut(ctx))) : null,
+        multi && !it.deliverable.is_cover ? item("image", "Set as cover", run(() => setCover(ctx))) : null,
+        item("folder", "Move to project…", run(() => moveSheet(ctx))),
         item("refresh", "Refresh", run(() => ctx.refresh && ctx.refresh())),
         item("feedback", "Give feedback", run(() => feedbackSheet(ctx))),
         item("archive", "Archive", run(() => archive(ctx)), null, "danger"));
@@ -366,7 +371,7 @@ function hashCode(s) { let x = 2166136261; for (const c of String(s)) { x ^= c.c
 
 // ---------- Move to… ----------
 export function moveSheet(ctx) {
-  openSheet({ title: "Move to…", className: "sheet-move", render: async (body, { close }) => {
+  openSheet({ title: "Move to project…", className: "sheet-move", render: async (body, { close }) => {
     body.append(skeleton(4));
     let list;
     try { list = (await api.projects()).projects || []; } catch (e) { clear(body); body.append(errorBlock(e, () => { close(); moveSheet(ctx); })); return; }

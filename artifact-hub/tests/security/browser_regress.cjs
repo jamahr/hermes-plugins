@@ -134,7 +134,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.goto(BASE + APP + "#/");
     await sleep(2500);
     out.ux_c = await page.evaluate((id) => {
-      const card = document.querySelector(`.card[data-id="${id}"] .card-thumb`);
+      const card = document.querySelector(`.card[data-item="${id}"] .card-thumb`);
       const img = card && card.querySelector("img");
       if (!img) return null;
       const a = card.getBoundingClientRect(), b = img.getBoundingClientRect();

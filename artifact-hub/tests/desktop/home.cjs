@@ -2,8 +2,9 @@ const fs = require('fs'), assert = require('assert'), vm = require('vm'), path =
 let code = fs.readFileSync(path.join(__dirname, '../../desktop/plugin.js'), 'utf8')
 code = code.replace(/^import .*$/gm, '').replace('export default {', 'globalThis.plugin = {')
 const fixtures = {
-  '/desktop/items': {items:[{id:'one',title:'Fixture artifact',share:{},current_version:1,viewer_url:'https://example.test/a',updated_at:'2026-01-01'}]},
-  '/desktop/items/one': {id:'one',title:'Fixture artifact',current_version:1,viewer_url:'https://example.test/a',updated_at:'2026-01-01'},
+  '/desktop/deliverables': {deliverables:[{id:'d-one',title:'Fixture artifact',share:{},page_count:1,cover_id:'one',pages:[{id:'one',title:'Fixture artifact',is_cover:true}],pinned:false,current_version:1,viewer_url:'https://example.test/a',updated_at:'2026-01-01'}]},
+  '/desktop/deliverables/d-one': {id:'d-one',title:'Fixture artifact',page_count:1,cover_id:'one',pages:[{id:'one',title:'Fixture artifact',is_cover:true}],pinned:false,updated_at:'2026-01-01'},
+  '/desktop/items/one': {id:'one',title:'Fixture artifact',current_version:1,viewer_url:'https://example.test/a',updated_at:'2026-01-01',deliverable:{id:'d-one',page_count:1}},
   '/desktop/items/one/document': {html:'<h1>Artifact fixture</h1>',version:1,csp:"sandbox allow-scripts; default-src 'none'"},
   '/desktop/spaces': {spaces:[{id:'desk',title:'Fixture space'}],hub_url:'https://example.test/hub'},
   '/desktop/spaces/desk/document?theme=light': {html:'<h1>Space fixture</h1>'}
@@ -11,8 +12,10 @@ const fixtures = {
 const decisions = {}, contributions = [], opened = [], calls = []
 const location = {hash:'#/artifact-hub'}
 const frame = Symbol('SandboxedFrame'), button = Symbol('Button'), empty = Symbol('EmptyState')
+const ui = Object.fromEntries(['Badge','Codicon','ConfirmDialog','Dialog','DialogContent','DialogDescription','DialogFooter','DialogHeader','DialogTitle','DropdownMenu','DropdownMenuContent','DropdownMenuItem','DropdownMenuSeparator','DropdownMenuTrigger','Input','SearchField','SegmentedControl','Tabs','TabsList','TabsTrigger'].map(n => [n, Symbol(n)]))
 const make = (type, props) => ({type,props:props || {}})
 const sdk = {
+  ...ui, useQueryClient:()=>({invalidateQueries(){}}),
   host:{state:{profile:'default'},navigate(p){location.hash='#'+p},pluginDecisions:{get:()=>decisions}},
   ROUTES_AREA:'routes', SIDEBAR_NAV_AREA:'sidebar.nav', PALETTE_AREA:'palette', Button:button, EmptyState:empty, SandboxedFrame:frame,
   useQuery({queryFn,enabled=true}) { if (!enabled) return {}; const value=queryFn(); return {data:value} },

@@ -68,6 +68,10 @@ THEME_CSS = (
     "--accent:#7b9bff;--border:#333333;--card:#1f1f1f}}"
 )
 THEME_TAG = f'<style data-artifact-hub="theme">{THEME_CSS}</style>'
+# Desk quick replies: the viewer decided this page may use them. The bridge re-reads the flag; without it a [data-qr]
+# tap is just a tap. The class is added here, in the head, so the page's own scripts already see it.
+QR_TAG = ('<script data-artifact-hub="qr">window.__artifactHubQr=1;'
+          'document.documentElement.classList.add("qr-ready")</script>')
 
 _REL_TAGS = frozenset(("img", "source", "script", "video", "audio", "track", "embed", "link"))
 _STYLE_ATTR = re.compile(r"""(\sstyle\s*=\s*")([^"]*)(")""", re.I)
@@ -210,8 +214,10 @@ def has_unresolved_relative(html: str) -> bool:
 
 
 def compose(snapshot: bytes, item_id: str, src_dir: Path | None, for_export: bool = False,
-            base_href: str | None = None, capture: bool = False) -> tuple[bytes, list[str]]:
-    """Return (document bytes, uninlined asset list). ``capture``: for server-side Chromium (thumbnails, PDF/PNG):
+            base_href: str | None = None, capture: bool = False, quick_reply: bool = False) -> tuple[bytes, list[str]]:
+    """Return (document bytes, uninlined asset list). ``quick_reply``: dated, un-archived Desk page: mark the document
+    ``qr-ready`` (set before the page's own scripts run) so its hidden ``[data-qr]`` buttons show and the bridge sends them.
+    ``capture``: for server-side Chromium (thumbnails, PDF/PNG):
     assets are inlined, no bridge, no <base>. ``for_export`` is the legacy spelling of the same thing."""
     capture = capture or for_export
     html = snapshot.decode("utf-8", errors="replace")
@@ -220,6 +226,8 @@ def compose(snapshot: bytes, item_id: str, src_dir: Path | None, for_export: boo
     if src_dir is not None:
         html, skipped, left = inline_assets(html, src_dir)
     head_bits = THEME_TAG
+    if quick_reply and not capture:
+        head_bits += QR_TAG
     if base_href and left and not capture and frame_mode() == "open":  # base-uri 'none' (the default policy) would refuse it
         head_bits += f'<base href="{base_href}">'
     edits: list[tuple[int, int, str]] = []

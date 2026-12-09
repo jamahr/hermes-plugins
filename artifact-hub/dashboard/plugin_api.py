@@ -139,8 +139,43 @@ def publish(r):
     origin = b.get("origin") if isinstance(b.get("origin"), dict) else None
     if origin:
         origin = {k: (str(origin.get(k))[:200] if origin.get(k) is not None else None) for k in ("session_id", "platform", "tool")}
-    meta, created = S().publish(b.get("path"), b.get("title"), b.get("project"), origin)
+    meta, created = S().publish(b.get("path"), b.get("title"), b.get("project"), origin, b.get("deliverable") or None, b.get("cover") is True)
     return (201 if created else 200), S().item(meta)
+
+
+# ------------------------------------------------------------------ deliverables (the Artifacts page lists these)
+@route("GET", "/deliverables")
+def list_deliverables(r):
+    return {"deliverables": S().list_deliverables(r.q.get("q", ""), _bool(r.q.get("archived")), r.q.get("project") or None)}
+
+
+@route("GET", "/deliverables/{did}")
+def get_deliverable(r):
+    return S().get_deliverable(r.p["did"])
+
+
+@route("PATCH", "/deliverables/{did}")
+def patch_deliverable(r):
+    return S().patch_deliverable(r.p["did"], r.body)
+
+
+@route("POST", "/deliverables/{did}/merge")
+def merge_deliverable(r):
+    into = r.body.get("into")
+    if not isinstance(into, str):
+        raise Refused("bad_request", "send {into: <deliverable id>}")
+    return S().merge_deliverables(r.p["did"], into)
+
+
+@route("POST", "/items/{item_id}/move")
+def move_item(r):
+    """Move a page into another deliverable ({deliverable: id}) or split it into a deliverable of its own ({split: true})."""
+    if _bool(r.body.get("split")):
+        return S().move_page(r.p["item_id"], None)
+    to = r.body.get("deliverable")
+    if not isinstance(to, str):
+        raise Refused("bad_request", "send {deliverable: <id>} or {split: true}")
+    return S().move_page(r.p["item_id"], to)
 
 
 @route("GET", "/items/{item_id}")
@@ -232,7 +267,8 @@ def render_item(r):
     n = _version_arg(s, meta, r)
     snap = s.read_snapshot(meta["id"], n)
     base = f"{API}/items/{meta['id']}/asset/"
-    doc, skipped = render.compose(snap, meta["id"], _src_dir(meta), base_href=base)
+    doc, skipped = render.compose(snap, meta["id"], _src_dir(meta), base_href=base,
+                                  quick_reply=jobs.quick_reply_ready(meta["id"], meta))
     headers = render.render_headers()
     if skipped:  # attacker-controlled URLs: percent-encode each so no CR/LF or non-ASCII ever reaches a header
         headers["X-Artifact-Hub-Uninlined"] = _hdr(",".join(quote(u, safe="/:._-") for u in skipped))[:900]
@@ -366,6 +402,16 @@ def patch_thread(r):
     return {"thread": S().set_status(r.p["item_id"], r.p["tid"], r.body.get("status"))}
 
 
+@route("DELETE", "/items/{item_id}/comments/{tid}")
+def delete_thread(r):
+    """Undo of a Desk quick reply. Desk items only; only while the thread is one unanswered owner message."""
+    iid = r.p["item_id"]
+    if not jobs.routed_to_desk(iid):
+        raise Refused("not_allowed", "only Desk quick replies can be undone", 403)
+    S().refresh(iid)
+    return {"deleted": S().delete_thread(iid, r.p["tid"])["id"]}
+
+
 @route("GET", "/items/{item_id}/jobs/{job_id}")
 def get_job(r):
     return S().get_job(r.p["item_id"], r.p["job_id"])
@@ -451,6 +497,31 @@ def render_space(r):
 @route("GET", "/desktop/items")
 def desktop_items(r):
     return list_items(r)
+
+
+@route("GET", "/desktop/deliverables")
+def desktop_deliverables(r):
+    return list_deliverables(r)
+
+
+@route("GET", "/desktop/deliverables/{did}")
+def desktop_deliverable(r):
+    return get_deliverable(r)
+
+
+@route("PATCH", "/desktop/deliverables/{did}")
+def desktop_patch_deliverable(r):
+    return patch_deliverable(r)
+
+
+@route("POST", "/desktop/deliverables/{did}/merge")
+def desktop_merge_deliverable(r):
+    return merge_deliverable(r)
+
+
+@route("POST", "/desktop/items/{item_id}/move")
+def desktop_move_item(r):
+    return move_item(r)
 
 
 @route("GET", "/desktop/items/{item_id}")

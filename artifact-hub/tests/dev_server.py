@@ -27,7 +27,21 @@ ALLOWED_SUFFIXES = {".js", ".mjs", ".css", ".json", ".html", ".svg", ".png", ".j
 
 SEEDS = [("explainer.html", "How a bill becomes law", "docs"), ("deck.html", "Q4 roadmap deck", None),
          ("chart.html", "Signups chart", "docs")]
+# One multi-page deliverable (the 0.4.0 model): published with deliverable=, cover = the page named *walkthrough*.
+WALKTHROUGH = ("Board walkthrough", ["00-walkthrough-cover.html", "01-ask.html", "02-risks.html", "03-plan.html"])
 
+# A 14-page deliverable (a real board walkthrough has 14): pages 1 and 2 have long, near-identical titles that a truncated tab label cannot tell apart.
+LONG_TITLE = "Long walkthrough"
+LONG_PAGES = ["Board walkthrough: the situation in the sites we run today and what changes",
+              "Board walkthrough: the situation in the sites we run today and what changes next year",
+              "The ask", "Where the money goes", "Risks to the schedule", "Staffing the move", "Timeline",
+              "What we need from the board", "Sites in the first wave", "Sites in the second wave", "Vendor contracts",
+              "Open questions", "Decision record", "Appendix: numbers behind the plan"]
+LONG_PAGE_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{title}</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body{{margin:0;font:20px/1.5 system-ui,sans-serif;color:#1c1b19;background:#fbfaf8}}header{{background:#1d4b7a;color:#fff;padding:10vh 8vw}}h1{{margin:0;font-size:2rem}}main{{padding:5vh 8vw}}</style>
+</head><body><header><h1>{title}</h1></header><main><p>Page {n} of the long walkthrough.</p></main></body></html>
+"""
 
 SPACE_ID = "sample-space"
 SPACE_SOURCE = Path(os.environ.get("ARTIFACT_HUB_TEST_SPACE_SOURCE") or HERE / "fixtures" / SPACE_ID)
@@ -132,17 +146,38 @@ def build_app(root: Path, static: Path, port: int, fake_jobs: bool, spaces_root:
         jobs.set_runner(jobs.fake_runner)
 
     import shutil
+    import time
     seed_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(HERE / "fixtures" / "assets", seed_dir / "assets", dirs_exist_ok=True)
     seeded = []
     s = store.get_store()
+    # a 14-page deliverable goes in before everything else (oldest card): the page-switcher journey needs more pages than a tab strip holds
+    (seed_dir / "long").mkdir(exist_ok=True)
+    for i, ptitle in enumerate(LONG_PAGES):
+        dst = seed_dir / "long" / f"{i:02d}-long-walkthrough.html"
+        if not dst.exists():
+            dst.write_text(LONG_PAGE_HTML.format(title=ptitle, n=i + 1), encoding="utf-8")
+        s.publish(str(dst), origin={"session_id": "dev-long", "platform": "harness", "tool": "seed"}, deliverable=LONG_TITLE)
+    time.sleep(1.2)
+    # the walkthrough goes in next: it is the oldest card after that, so "the first card" in the journeys stays a one-page artifact
+    wt_title, wt_files = WALKTHROUGH
+    (seed_dir / "walkthrough").mkdir(exist_ok=True)
+    for name in wt_files:
+        dst = seed_dir / "walkthrough" / name
+        if not dst.exists():
+            shutil.copy2(HERE / "fixtures" / "walkthrough" / name, dst)
+        s.publish(str(dst), origin={"session_id": "dev-walkthrough", "platform": "harness", "tool": "seed"}, deliverable=wt_title)
+    wt = next(d for d in s.list_deliverables() if d["title"] == wt_title)
+    deliverables = [{"id": wt["id"], "title": wt["title"], "pages": [p["id"] for p in wt["pages"]], "viewer_url": f"http://127.0.0.1:{port}/dashboard-plugins/artifact-hub/app/index.html#/d/{wt['id']}"}]
+
+    time.sleep(1.2)  # timestamps are whole seconds: keep the walkthrough strictly older than the seeds below
     for name, title, project in SEEDS:
         dst = seed_dir / name
         if not dst.exists():
             shutil.copy2(HERE / "fixtures" / name, dst)
-        meta, _ = s.publish(str(dst), title=title, project=project, origin={"session_id": "dev", "platform": "harness", "tool": "seed"})
+        # one session per seed: these are three separate deliverables (pages of one session + folder would group)
+        meta, _ = s.publish(str(dst), title=title, project=project, origin={"session_id": "dev-" + name, "platform": "harness", "tool": "seed"})
         seeded.append({"id": meta["id"], "title": title, "viewer_url": f"http://127.0.0.1:{port}/dashboard-plugins/artifact-hub/app/index.html#/a/{meta['id']}"})
-
     from fastapi import FastAPI
     from fastapi.responses import FileResponse, JSONResponse
     app = FastAPI()
@@ -158,6 +193,7 @@ def build_app(root: Path, static: Path, port: int, fake_jobs: bool, spaces_root:
             return JSONResponse({"detail": "Not found"}, status_code=404)
         return FileResponse(target, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
+    app.state.deliverables = deliverables  # build_app keeps returning (app, seeded) for the other harness callers
     return app, seeded
 
 
@@ -175,7 +211,7 @@ def main():
     # make the core importable by name for build_app's late import
     app, seeded = build_app(root, static, a.port, a.fake_jobs, Path(a.spaces_root) if a.spaces_root else None)
     print("READY " + json.dumps({"port": a.port, "root": str(root), "static": str(static), "fake_jobs": a.fake_jobs, "spaces_root": a.spaces_root,
-                                 "api": f"http://127.0.0.1:{a.port}/api/plugins/artifact-hub", "items": seeded}), flush=True)
+                                 "api": f"http://127.0.0.1:{a.port}/api/plugins/artifact-hub", "items": seeded, "deliverables": app.state.deliverables}), flush=True)
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
 

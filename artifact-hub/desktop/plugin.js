@@ -1,5 +1,5 @@
 import * as sdk from '@hermes/plugin-sdk'
-import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, Button, EmptyState, SandboxedFrame, useQuery, useGatewayActivationEpoch, useValue } from '@hermes/plugin-sdk'
+import { host, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, Badge, Button, Codicon, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, SandboxedFrame, SearchField, SegmentedControl, Tabs, TabsList, TabsTrigger, useQuery, useQueryClient, useGatewayActivationEpoch, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -7,8 +7,10 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 // contributed routes whose path is reserved, so the page would never mount. One segment, plugin-namespaced.
 const ID = 'artifact-hub', BASE = '/artifact-hub', enc = encodeURIComponent
 let ctx
-const rest = path => ctx.rest(path)
+const rest = (path, opts) => ctx.rest(path, opts)
 const go = (kind, id) => host.navigate(kind ? `${BASE}?${kind}=${enc(id)}` : BASE)
+// A page inside a deliverable: #/artifact-hub?d=<deliverable id>&p=<page id>
+const go2 = (did, pid) => host.navigate(`${BASE}?d=${enc(did)}${pid ? `&p=${enc(pid)}` : ''}`)
 // Other plugins' routes and sidebar rows (ids are the REGISTERED ids: ctx.register namespaces them `${pluginId}:${id}`).
 const SPACES_ROUTE = '/spaces', MAC_CHECKER_ROUTE = '/mac-checker'
 const NAV_ID = `${ID}:nav`, SPACES_NAV = 'hermes-spaces:nav', MAC_CHECKER_NAV = 'mac-checker:nav'
@@ -46,6 +48,7 @@ function setNavPref(key, value) {
   applyNavPrefs()
 }
 const muted = 'text-(--ui-text-tertiary)'
+const PAGE_TABS_MAX = 6   // up to this many pages: a tab strip; more: previous/next + a numbered page list
 const errorText = e => e?.message || String(e)
 const dataUrl = html => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
 // SandboxedFrame takes only a data:/http(s): src (no srcdoc, no blob:), and Chromium refuses to navigate to a URL
@@ -93,23 +96,35 @@ function App() {
   const [route, setRoute] = useState(() => window.location.hash)
   useEffect(() => { const f = () => setRoute(window.location.hash); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
   const params = new URLSearchParams(route.split('?')[1] || '')
-  const a = params.get('artifact'), s = params.get('space')
-  return a ? jsx(Artifact, { id: a, key: a }) : s ? jsx(Space, { id: s, key: s }) : jsx(Home, {})
+  // d = a deliverable (p = the page to show, default its cover); artifact = one page's own link, opened inside its deliverable
+  const d = params.get('d'), p = params.get('p'), a = params.get('artifact'), s = params.get('space')
+  return d ? jsx(Deliverable, { did: d, pid: p, key: d }) : a ? jsx(Artifact, { id: a, key: a }) : s ? jsx(Space, { id: s, key: s }) : jsx(Home, {})
 }
+// ---- Mutations: the page's own REST routes, then every ID query is refetched ----
+function useAct() {
+  const qc = useQueryClient()
+  return async (path, opts) => {
+    try { const r = await rest(path, opts); qc.invalidateQueries({ queryKey: [ID] }); return r } catch (e) { host.notify?.({ kind: 'error', message: errorText(e) }); return null }
+  }
+}
+const pagesLabel = n => `${n} ${n === 1 ? 'page' : 'pages'}`
 function Home() {
   const epoch = useGatewayActivationEpoch(), profile = useValue(host.state.profile)
   const [query, setQuery] = useState(''), [filter, setFilter] = useState('All')
-  const a = useQuery({ queryKey: [ID, epoch, profile, 'items'], queryFn: () => rest('/desktop/items'), refetchInterval: 30000 })
+  const a = useQuery({ queryKey: [ID, epoch, profile, 'deliverables'], queryFn: () => rest('/desktop/deliverables'), refetchInterval: 30000 })
   const s = useQuery({ queryKey: [ID, epoch, profile, 'spaces'], queryFn: () => rest('/desktop/spaces'), refetchInterval: 30000 })
   const page = body => jsxs('main', { className: 'w-full max-w-5xl overflow-auto p-8', children: [jsx('h1', { className: 'text-xl font-semibold', children: 'Artifacts' }), body, jsx(SidebarSettings, {})] })
   if (a.isLoading || s.isLoading) return page(jsx(EmptyState, { title: 'Loading Artifacts…' }))
   if (a.error || s.error) return page(jsx(EmptyState, { title: 'Artifacts unavailable', description: errorText(a.error || s.error) }))
-  const match = x => `${x.title || ''} ${x.status_call || ''}`.toLowerCase().includes(query.toLowerCase())
-  const items = (a.data?.items || []).filter(match), spaces = (s.data?.spaces || []).filter(match)
-  const section = (title, rows) => rows.length ? jsxs('section', { className: 'mt-6', children: [jsx('h2', { className: 'mb-3 text-sm font-semibold', children: title }), jsx('div', { className: 'grid gap-3', style: { gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))' }, children: rows.map(item => jsx(Card, { item }, item.id)) })] }) : null
+  const q = query.trim().toLowerCase()
+  // a deliverable matches by its own title, its project, or the title of any page inside it
+  const matchD = d => !q || `${d.title || ''} ${d.project || ''}`.toLowerCase().includes(q) || (d.pages || []).some(p => String(p.title || '').toLowerCase().includes(q))
+  const matchS = x => !q || `${x.title || ''} ${x.status_call || ''}`.toLowerCase().includes(q)
+  const items = (a.data?.deliverables || []).filter(matchD), spaces = (s.data?.spaces || []).filter(matchS)
+  const section = (title, rows) => rows.length ? jsxs('section', { className: 'mt-6', children: [jsx('h2', { className: 'mb-3 text-sm font-semibold', children: title }), jsx('div', { className: 'grid gap-3', style: { gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))' }, children: rows.map(del => jsx(DeliverableCard, { del, q }, del.id)) })] }) : null
   return page(jsxs('div', { children: [
-    jsx('input', { className: 'mt-4 w-full rounded-lg border border-(--ui-stroke-secondary) bg-transparent p-2 text-sm', placeholder: 'Search pages, decks and Spaces', value: query, onChange: e => setQuery(e.target.value) }),
-    jsx('div', { className: 'mt-3 flex gap-2', children: ['All', 'Pages', 'Spaces'].map(v => jsx('button', { type: 'button', 'aria-pressed': filter === v, className: 'rounded-full border border-(--ui-stroke-secondary) px-3 py-1 text-sm', onClick: () => setFilter(v), children: v }, v)) }),
+    jsx(SearchField, { containerClassName: 'mt-4 w-full', placeholder: 'Search artifacts, pages and Spaces', value: query, onChange: setQuery, variant: 'box', escapeClears: true, 'aria-label': 'Search artifacts' }),
+    jsx(SegmentedControl, { className: 'mt-3', sizing: 'content', value: filter, onChange: setFilter, options: ['All', 'Pages', 'Spaces'].map(id => ({ id, label: id })) }),
     filter !== 'Spaces' && section('Pinned', items.filter(x => x.pinned)),
     filter !== 'Spaces' && section('Recent', items.filter(x => !x.pinned)),
     filter !== 'Pages' && spaces.length > 0 && jsxs('section', { className: 'mt-6', children: [jsx('h2', { className: 'mb-3 text-sm font-semibold', children: 'Spaces' }), jsx('div', { className: 'grid gap-2', children: spaces.map(x => jsxs('button', { type: 'button', className: 'rounded-lg border border-(--ui-stroke-secondary) p-3 text-left', onClick: () => openSpace(x.id), children: [jsx('strong', { children: x.title }), jsx('span', { className: `${muted} ml-3 text-xs`, children: x.status_call || x.status || '' })] }, x.id)) })] }),
@@ -132,23 +147,148 @@ function SidebarSettings() {
     jsx(NavSwitch, { label: 'Show Mac checker in sidebar', checked: navPrefs.showMacChecker, onChange: v => setNavPref('showMacChecker', v) })
   ] })
 }
-function Card({ item }) {
-  const q = useQuery({ queryKey: [ID, 'thumb', item.id, item.thumb_url], queryFn: () => rest(`/desktop/items/${enc(item.id)}/thumb`), enabled: !!item.thumb_url, retry: false })
-  return jsxs('button', { type: 'button', className: 'overflow-hidden rounded-xl border border-(--ui-stroke-secondary) text-left', onClick: () => go('artifact', item.id), children: [
-    q.data?.data_url ? jsx('img', { src: q.data.data_url, alt: '', className: 'h-28 w-full object-cover' }) : jsx('div', { className: 'flex h-28 items-center justify-center bg-(--ui-bg-tertiary) text-2xl', children: (item.title || 'A').split(/\s+/).slice(0, 2).map(x => x[0]).join('').toUpperCase() }),
-    jsxs('div', { className: 'p-3', children: [jsx('div', { className: 'font-medium', children: item.title }), item.share && jsx('span', { className: 'text-xs', children: 'Public' }), jsx('div', { className: `${muted} mt-1 text-xs`, children: `Edited ${age(item.updated_at)}` })] })
+// One card per deliverable: the cover's thumbnail, the deliverable's title, "N pages", edited time; its ⋯ menu sits on the corner.
+function DeliverableCard({ del, q }) {
+  const thumb = useQuery({ queryKey: [ID, 'thumb', del.cover_id, del.thumb_url], queryFn: () => rest(`/desktop/items/${enc(del.cover_id)}/thumb`), enabled: !!del.thumb_url, retry: false })
+  const multi = del.page_count > 1
+  const hits = q && !String(del.title || '').toLowerCase().includes(q) ? (del.pages || []).filter(p => String(p.title || '').toLowerCase().includes(q)) : []
+  const stack = multi ? { boxShadow: '4px 4px 0 -1px var(--ui-bg-tertiary), 4px 4px 0 0 var(--ui-stroke-secondary), 8px 8px 0 -1px var(--ui-bg-tertiary), 8px 8px 0 0 var(--ui-stroke-secondary)', marginRight: 8, marginBottom: 8 } : undefined
+  return jsxs('div', { className: 'relative', 'data-deliverable': del.id, children: [
+    jsxs('button', { type: 'button', style: stack, className: 'w-full overflow-hidden rounded-xl border border-(--ui-stroke-secondary) text-left', onClick: () => go('d', del.id), children: [
+      thumb.data?.data_url ? jsx('img', { src: thumb.data.data_url, alt: '', className: 'h-28 w-full object-cover' }) : jsx('div', { className: 'flex h-28 items-center justify-center bg-(--ui-bg-tertiary) text-2xl', children: (del.title || 'A').split(/\s+/).slice(0, 2).map(x => x[0]).join('').toUpperCase() }),
+      jsxs('div', { className: 'p-3', children: [
+        jsxs('div', { className: 'flex items-start gap-2', children: [jsx('div', { className: 'min-w-0 flex-1 font-medium', children: del.title }), multi && jsx(Badge, { variant: 'default', size: 'xs', children: pagesLabel(del.page_count) })] }),
+        del.share && jsx('span', { className: 'text-xs', children: 'Public' }),
+        jsx('div', { className: `${muted} mt-1 text-xs`, children: `${multi ? pagesLabel(del.page_count) + ' · ' : ''}Edited ${age(del.updated_at)}` }),
+        hits.length > 0 && jsx('div', { className: `${muted} mt-1 truncate text-xs`, 'data-match': 'page', children: `Page: ${hits.slice(0, 2).map(p => p.title).join(', ')}${hits.length > 2 ? ` +${hits.length - 2}` : ''}` })
+      ] })
+    ] }),
+    del.pinned && jsx('span', { className: 'absolute left-2 top-2 rounded bg-(--ui-bg-tertiary) p-1', 'aria-label': 'Pinned', title: 'Pinned', children: jsx(Codicon, { name: 'pinned' }) }),
+    jsx('div', { className: 'absolute right-1 top-1', children: jsx(ArtifactMenu, { del }) })
   ] })
 }
+// The deliverable menu (Rename, Pin, Archive) with its two dialogs. `trigger` replaces the default ⋯ button; `inView` drops Open.
+function ArtifactMenu({ del, trigger, inView }) {
+  const act = useAct()
+  const [dlg, setDlg] = useState(null), [name, setName] = useState(del.title)
+  const patch = body => act(`/desktop/deliverables/${enc(del.id)}`, { method: 'PATCH', body })
+  const save = async () => { const t = name.trim(); if (t && t !== del.title) await patch({ title: t }); setDlg(null) }
+  return jsxs('span', { className: 'contents', children: [
+    jsxs(DropdownMenu, { children: [
+      jsx(DropdownMenuTrigger, { asChild: true, children: trigger || jsx(Button, { variant: 'ghost', size: 'sm', 'aria-label': `Actions for ${del.title}`, title: 'Actions', children: jsx(Codicon, { name: 'ellipsis' }) }) }),
+      jsxs(DropdownMenuContent, { align: 'end', children: [
+        !inView && jsx(DropdownMenuItem, { onSelect: () => go('d', del.id), children: 'Open' }),
+        jsx(DropdownMenuItem, { onSelect: () => patch({ pinned: !del.pinned }), children: del.pinned ? 'Unpin' : 'Pin' }),
+        jsx(DropdownMenuItem, { onSelect: () => { setName(del.title); setDlg('rename') }, children: 'Rename' }),
+        jsx(DropdownMenuSeparator, {}),
+        jsx(DropdownMenuItem, { onSelect: () => setDlg('archive'), children: 'Archive' })
+      ] })
+    ] }),
+    jsx(Dialog, { open: dlg === 'rename', onOpenChange: o => { if (!o) setDlg(null) }, children: jsxs(DialogContent, { children: [
+      jsxs(DialogHeader, { children: [jsx(DialogTitle, { children: 'Rename' }), jsx(DialogDescription, { children: 'The name shown on the Artifacts page. Its pages keep their own titles.' })] }),
+      jsx(Input, { value: name, 'aria-label': 'Title', onChange: e => setName(e.target.value), onKeyDown: e => { if (e.key === 'Enter') save() } }),
+      jsxs(DialogFooter, { children: [jsx(Button, { variant: 'outline', onClick: () => setDlg(null), children: 'Cancel' }), jsx(Button, { onClick: save, children: 'Save' })] })
+    ] }) }),
+    jsx(ConfirmDialog, { open: dlg === 'archive', onClose: () => setDlg(null), destructive: true, title: 'Archive this artifact?', confirmLabel: 'Archive',
+      description: `“${del.title}” (${pagesLabel(del.page_count)}) leaves the Artifacts page. You can restore it from the web viewer's Archived list.`,
+      onConfirm: async () => { await patch({ archived: true }); if (inView) go() } })
+  ] })
+}
+// Pick another deliverable to move a page into.
+function MoveDialog({ item, onClose }) {
+  const act = useAct()
+  const epoch = useGatewayActivationEpoch(), profile = useValue(host.state.profile)
+  const [q, setQ] = useState('')
+  const list = useQuery({ queryKey: [ID, epoch, profile, 'deliverables'], queryFn: () => rest('/desktop/deliverables') })
+  const ql = q.trim().toLowerCase()
+  const rows = (list.data?.deliverables || []).filter(d => d.id !== item.deliverable?.id && (!ql || String(d.title).toLowerCase().includes(ql) || (d.pages || []).some(p => String(p.title || '').toLowerCase().includes(ql))))
+  const move = async d => {
+    const r = await act(`/desktop/items/${enc(item.id)}/move`, { method: 'POST', body: { deliverable: d.id } })
+    onClose(); if (r) go2(r.id, item.id)
+  }
+  return jsx(Dialog, { open: true, onOpenChange: o => { if (!o) onClose() }, children: jsxs(DialogContent, { children: [
+    jsxs(DialogHeader, { children: [jsx(DialogTitle, { children: 'Move to…' }), jsx(DialogDescription, { children: `Move “${item.title}” into another artifact. Its link, versions and comments stay with the page.` })] }),
+    jsx(SearchField, { placeholder: 'Search artifacts', value: q, onChange: setQ, variant: 'box', escapeClears: true, 'aria-label': 'Search artifacts' }),
+    jsx('div', { className: 'flex max-h-72 flex-col gap-1 overflow-auto', children: list.isLoading ? jsx(EmptyState, { title: 'Loading…' }) : rows.length ? rows.map(d => jsxs(Button, { variant: 'ghost', className: 'justify-between', 'data-did': d.id, onClick: () => move(d), children: [jsx('span', { className: 'truncate', children: d.title }), jsx('span', { className: `${muted} text-xs`, children: pagesLabel(d.page_count) })] }, d.id)) : jsx(EmptyState, { title: 'No other artifact', description: 'Nothing to move this page into.' }) }),
+    jsx(DialogFooter, { children: jsx(Button, { variant: 'outline', onClick: onClose, children: 'Cancel' }) })
+  ] }) })
+}
+// ArrowLeft / ArrowRight outside text fields step through the pages (the Tabs strip handles them itself when focused).
+function PageKeys({ did, pages, cur }) {
+  useEffect(() => {
+    const f = e => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+      const t = e.target
+      if (t?.closest?.('input, textarea, select, [contenteditable], [role="dialog"], [role="tablist"], [role="menu"]')) return
+      const i = pages.findIndex(p => p.id === cur), j = i + (e.key === 'ArrowRight' ? 1 : -1)
+      if (i >= 0 && j >= 0 && j < pages.length) { e.preventDefault(); go2(did, pages[j].id) }
+    }
+    window.addEventListener('keydown', f)
+    return () => window.removeEventListener('keydown', f)
+  }, [did, pages, cur])
+  return null
+}
+// Many pages: previous / next around a menu that lists every page, numbered, with its full title (arrow keys: PageKeys).
+function PageList({ d, cur }) {
+  const i = Math.max(0, d.pages.findIndex(p => p.id === cur)), p = d.pages[i], n = d.pages.length
+  const step = k => { const j = i + k; if (j >= 0 && j < n) go2(d.id, d.pages[j].id) }
+  return jsxs('nav', { 'aria-label': `Pages of ${d.title}`, className: 'flex items-center gap-2 border-b border-(--ui-stroke-secondary) px-3 py-2', children: [
+    jsx(Button, { variant: 'ghost', size: 'sm', 'aria-label': 'Previous page', title: 'Previous page (←)', disabled: i <= 0, onClick: () => step(-1), children: jsx(Codicon, { name: 'chevron-left' }) }),
+    jsxs(DropdownMenu, { children: [
+      jsx(DropdownMenuTrigger, { asChild: true, children: jsxs(Button, { variant: 'outline', size: 'sm', className: 'min-w-0 max-w-xl flex-1 justify-start gap-2', title: p.title, 'aria-label': `Page ${i + 1} of ${n}: ${p.title}. Choose a page`, 'data-page-list': '1', children: [jsx('span', { className: `${muted} text-xs tabular-nums`, children: i + 1 }), jsx('span', { className: 'truncate', children: p.title }), jsx(Codicon, { name: 'chevron-down' })] }) }),
+      jsx(DropdownMenuContent, { align: 'start', className: 'max-h-96 w-[34rem] max-w-[90vw] overflow-y-auto', children: d.pages.map((q, k) => jsxs(DropdownMenuItem, { 'data-page': q.id, 'aria-current': q.id === cur ? 'page' : undefined, className: q.id === cur ? 'font-semibold' : '', onSelect: () => go2(d.id, q.id), children: [jsx('span', { className: `${muted} w-6 shrink-0 text-xs tabular-nums`, children: k + 1 }), jsx('span', { className: 'min-w-0 flex-1 whitespace-normal break-words', children: q.title }), q.is_cover && jsx(Badge, { variant: 'muted', size: 'xs', children: 'Cover' }), q.id === cur && jsx(Codicon, { name: 'check' })] }, q.id)) })
+    ] }),
+    jsx(Button, { variant: 'ghost', size: 'sm', 'aria-label': 'Next page', title: 'Next page (→)', disabled: i >= n - 1, onClick: () => step(1), children: jsx(Codicon, { name: 'chevron-right' }) }),
+    jsx('span', { className: `${muted} text-xs`, 'aria-live': 'polite', children: `${i + 1} of ${n}` })
+  ] })
+}
+function PageMenu({ del, item, cover }) {
+  const act = useAct()
+  const [moving, setMoving] = useState(false)
+  const multi = del.pages.length > 1
+  const done = r => { if (r) go2(r.id, item.id) }
+  return jsxs('span', { className: 'contents', children: [
+    jsxs(DropdownMenu, { children: [
+      jsx(DropdownMenuTrigger, { asChild: true, children: jsxs(Button, { variant: 'ghost', size: 'sm', title: 'Actions for this page', 'aria-label': 'Page actions', children: [jsx(Codicon, { name: 'file' }), jsx('span', { className: 'ml-1 text-xs', children: 'Page' })] }) }),
+      jsxs(DropdownMenuContent, { align: 'end', children: [
+        jsx(DropdownMenuItem, { onSelect: () => setMoving(true), children: 'Move to…' }),
+        multi && jsx(DropdownMenuItem, { onSelect: async () => done(await act(`/desktop/items/${enc(item.id)}/move`, { method: 'POST', body: { split: true } })), children: 'Split out' }),
+        multi && item.id !== cover && jsx(DropdownMenuItem, { onSelect: async () => done(await act(`/desktop/deliverables/${enc(del.id)}`, { method: 'PATCH', body: { cover: item.id } })), children: 'Set as cover' })
+      ] })
+    ] }),
+    moving && jsx(MoveDialog, { item: Object.assign({}, item, { deliverable: { id: del.id } }), onClose: () => setMoving(false) })
+  ] })
+}
+// A page link (#…?artifact=<page id>) opens that page inside its deliverable.
 function Artifact({ id }) {
   const epoch = useGatewayActivationEpoch(), profile = useValue(host.state.profile)
-  const item = useQuery({ queryKey: [ID, epoch, profile, 'item', id], queryFn: () => rest(`/desktop/items/${enc(id)}`), refetchInterval: 5000 })
-  const doc = useQuery({ queryKey: [ID, epoch, profile, 'doc', id, item.data?.current_version], queryFn: () => rest(`/desktop/items/${enc(id)}/document`), enabled: !!item.data, refetchInterval: 5000 })
-  if (item.isLoading || doc.isLoading) return jsx(EmptyState, { title: 'Loading page…' })
-  if (item.error || doc.error) return jsx(EmptyState, { title: 'Page unavailable', description: errorText(item.error || doc.error) })
-  if (!item.data || !doc.data) return jsx(EmptyState, { title: 'Loading page…' })
+  const item = useQuery({ queryKey: [ID, epoch, profile, 'item', id], queryFn: () => rest(`/desktop/items/${enc(id)}`) })
+  if (item.isLoading) return jsx(EmptyState, { title: 'Loading page…' })
+  if (item.error) return jsx(EmptyState, { title: 'Page unavailable', description: errorText(item.error) })
+  if (!item.data) return jsx(EmptyState, { title: 'Loading page…' })
+  return jsx(Deliverable, { did: item.data.deliverable?.id || `d-${id}`, pid: id })
+}
+// Opening a deliverable opens its cover (or ?p=<page>) with a page switcher (Tabs: arrow keys move between pages).
+function Deliverable({ did, pid }) {
+  const epoch = useGatewayActivationEpoch(), profile = useValue(host.state.profile)
+  const del = useQuery({ queryKey: [ID, epoch, profile, 'deliverable', did], queryFn: () => rest(`/desktop/deliverables/${enc(did)}`), refetchInterval: 5000 })
+  const cur = del.data ? (del.data.pages.some(p => p.id === pid) ? pid : del.data.cover_id) : null
+  const item = useQuery({ queryKey: [ID, epoch, profile, 'item', cur], queryFn: () => rest(`/desktop/items/${enc(cur)}`), enabled: !!cur, refetchInterval: 5000 })
+  const doc = useQuery({ queryKey: [ID, epoch, profile, 'doc', cur, item.data?.current_version], queryFn: () => rest(`/desktop/items/${enc(cur)}/document`), enabled: !!item.data, refetchInterval: 5000 })
+  if (del.isLoading || item.isLoading || doc.isLoading) return jsx(EmptyState, { title: 'Loading page…' })
+  if (del.error || item.error || doc.error) return jsx(EmptyState, { title: 'Page unavailable', description: errorText(del.error || item.error || doc.error) })
+  if (!del.data || !item.data || !doc.data) return jsx(EmptyState, { title: 'Loading page…' })
+  const d = del.data, multi = d.pages.length > 1
   const open = () => ctx.os.openExternal(item.data.viewer_url)
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
-    jsxs('header', { className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) p-3', children: [jsx(Button, { onClick: () => go(), children: 'Back' }), jsx('strong', { children: item.data.title }), jsx('span', { className: `${muted} text-xs`, children: `Edited ${age(item.data.updated_at)} · v${doc.data.version}` }), jsx('span', { className: 'ml-auto' }), jsx(Button, { title: 'Comments open in the web viewer', onClick: open, children: 'Comment' }), jsx(Button, { onClick: open, children: 'Open in web' })] }),
+    jsxs('header', { className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) p-3', children: [jsx(Button, { onClick: () => go(), children: 'Back' }), jsx('strong', { children: d.title }),
+      jsx('span', { className: `${muted} text-xs`, children: `${multi ? item.data.title + ' · ' : ''}Edited ${age(item.data.updated_at)} · v${doc.data.version}` }),
+      jsx('span', { className: 'ml-auto' }),
+      jsx(ArtifactMenu, { del: d, inView: true, trigger: jsxs(Button, { variant: 'ghost', size: 'sm', title: 'Actions for this artifact', 'aria-label': 'Artifact actions', children: [jsx(Codicon, { name: 'ellipsis' }), jsx('span', { className: 'ml-1 text-xs', children: 'Artifact' })] }) }),
+      jsx(PageMenu, { del: d, item: item.data, cover: d.cover_id }),
+      jsx(Button, { title: 'Comments open in the web viewer', onClick: open, children: 'Comment' }), jsx(Button, { onClick: open, children: 'Open in web' })] }),
+    multi && (d.pages.length > PAGE_TABS_MAX ? jsx(PageList, { d, cur }) : jsx(Tabs, { value: cur, onValueChange: id => go2(d.id, id), className: 'border-b border-(--ui-stroke-secondary) px-3 py-2', children: jsx(TabsList, { className: 'h-auto max-w-full justify-start overflow-x-auto', 'aria-label': `Pages of ${d.title}`, children: d.pages.map((p, i) => jsxs(TabsTrigger, { value: p.id, title: `${i + 1}. ${p.title}`, className: 'max-w-56 shrink-0 gap-1', ref: el => { if (el && p.id === cur && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, children: [jsx('span', { className: `${muted} text-xs tabular-nums`, children: i + 1 }), p.is_cover && jsx(Badge, { variant: 'muted', size: 'xs', children: 'Cover' }), jsx('span', { className: 'truncate', children: p.title })] }, p.id)) }) })),
+    multi && jsx(PageKeys, { did: d.id, pages: d.pages, cur }),
     jsx(DocFrame, { doc: doc.data, title: item.data.title, className: 'min-h-0 w-full flex-1 border-0' })
   ] })
 }

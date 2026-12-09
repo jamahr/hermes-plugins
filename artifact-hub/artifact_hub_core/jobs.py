@@ -251,6 +251,22 @@ def routed_to_desk(item_id: str) -> bool:
     return str(item_id).startswith(DESK_ROUTED_PREFIXES)
 
 
+# Dated Desk pages (quick-reply buttons). Same pattern as DESK_ID_RE in ~/.hermes/scripts/coo_desk_comments.py, which the
+# Desk heartbeat gate uses to decide what a Desk item is: the-desk-tue-dec-8-n5vz, the-desk-2026-12-05-ikzc. A bare
+# the-desk- prefix is not enough (the design prototype the-desk-route-a-... is not a Desk page).
+DESK_DATED_RE = re.compile(r"the-desk-(?:\d{4}-\d{2}-\d{2}|(?:mon|tue|wed|thu|fri|sat|sun)-"
+                           r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\d{1,2})(?:-[a-z0-9]{4})?")
+
+
+def is_dated_desk(item_id: str) -> bool:
+    return bool(DESK_DATED_RE.fullmatch(str(item_id or "")))
+
+
+def quick_reply_ready(item_id: str, meta: dict | None = None) -> bool:
+    """Quick-reply buttons work on dated, un-archived Desk pages only."""
+    return is_dated_desk(item_id) and not (meta or {}).get("archived")
+
+
 def start(store: Store, item_id: str, thread_id: str) -> dict:
     """Create the job record, take its lease, queue it. Returns the job (status queued)."""
     if routed_to_desk(item_id):

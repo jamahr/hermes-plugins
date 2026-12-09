@@ -43,11 +43,16 @@ _PUBLISH_SCHEMA = {
         "Publish an HTML file you made for the user (page, deck, explainer, report) as an Artifact: it gets ONE private URL "
         "on their Hermes dashboard (sign-in required) where they can view it on any device, comment on elements, see versions and export. "
         "Call this for every HTML page, deck or explainer you make for them, then share the returned url as a plain https link on its own line. "
-        "On desktop also open it with desktop_preview. Idempotent: the same file returns the same url; later edits become new versions."),
+        "On desktop also open it with desktop_preview. Idempotent: the same file returns the same url; later edits become new versions. "
+        "The Artifacts page shows ONE entry per deliverable with its pages inside: pages you publish in the same session and folder join one "
+        "automatically; for a multi-page deliverable pass the same `deliverable` title on every page and `cover=true` on the page to open first. "
+        "Share `deliverable_url` for a multi-page deliverable, `url` for a single page."),
     "parameters": {"type": "object", "properties": {
         "path": {"type": "string", "description": "Absolute path of the .html file (under ~/projects or ~/artifacts)."},
         "title": {"type": "string", "description": "Optional title; defaults to the page's <title>."},
-        "project": {"type": "string", "description": "Optional project folder name to file it under."}},
+        "project": {"type": "string", "description": "Optional project folder name to file it under."},
+        "deliverable": {"type": "string", "description": "Optional. Title of the deliverable this page belongs to (pages of one deliverable that you publish in this session with the same title are grouped), or an existing deliverable id. Default: grouped by session and folder, else a new deliverable."},
+        "cover": {"type": "boolean", "description": "Optional. True to make this page the deliverable's cover (the page that opens first). Default: a page named deck/index/walkthrough/cover/main, else the first."}},
         "required": ["path"]},
 }
 _COMMENTS_SCHEMA = {
@@ -77,15 +82,20 @@ def _origin(kw: dict, tool: str) -> dict:
     return {"session_id": kw.get("session_id") or kw.get("task_id") or None, "platform": kw.get("platform"), "tool": tool}
 
 
-def publish_path(path: str, title=None, project=None, origin=None) -> dict:
+def publish_path(path: str, title=None, project=None, origin=None, deliverable=None, cover=None) -> dict:
     paths, store = _imports()
-    meta, created = store.get_store().publish(path, title, project, origin)
-    return {"id": meta["id"], "url": paths.viewer_url(meta["id"]), "title": meta["title"], "version": meta["current_version"], "created": created}
+    s = store.get_store()
+    meta, created = s.publish(path, title, project, origin, deliverable, cover is True or cover in ("true", "True", "1", 1))
+    ref = s.deliverable_ref(meta["id"])
+    return {"id": meta["id"], "url": paths.viewer_url(meta["id"]), "title": meta["title"], "version": meta["current_version"], "created": created,
+            "deliverable": {"id": ref["id"], "title": ref["title"], "pages": ref["page_count"], "is_cover": ref["is_cover"]},
+            "deliverable_url": ref["viewer_url"]}
 
 
 def _tool_publish(args: dict, **kw) -> str:
     try:
-        return json.dumps(publish_path(args.get("path"), args.get("title"), args.get("project"), _origin(kw, "artifact_publish")))
+        return json.dumps(publish_path(args.get("path"), args.get("title"), args.get("project"), _origin(kw, "artifact_publish"),
+                                       args.get("deliverable"), args.get("cover")))
     except Exception as exc:  # noqa: BLE001
         return _err(exc)
 
@@ -154,6 +164,14 @@ def _root_prefixes() -> tuple:
     return _roots_cache[1]
 
 
+def _is_scratch(p: str) -> bool:
+    try:
+        paths, _ = _imports()
+        return paths.is_job_scratch(p)
+    except Exception:  # noqa: BLE001 - when unsure, do not publish
+        return True
+
+
 def _html_paths(tool_name: str, args) -> list:
     if not isinstance(args, dict):
         return []
@@ -176,7 +194,8 @@ def _on_post_tool_call(tool_name=None, args=None, result=None, **kw):
         if not found:
             return
         prefixes = _root_prefixes()
-        todo = [p for p in found if p.startswith("/") and any(p.startswith(x) for x in prefixes)]
+        # Comment-job work dirs (<store>/tmp/job-*/work) hold scratch copies of an existing page: never auto-published.
+        todo = [p for p in found if p.startswith("/") and any(p.startswith(x) for x in prefixes) and not _is_scratch(p)]
         if not todo:
             return
         origin = _origin(kw, tool_name)

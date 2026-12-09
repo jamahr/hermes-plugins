@@ -4,7 +4,7 @@ let code = fs.readFileSync(path.join(__dirname, '../../desktop/plugin.js'), 'utf
 code = code.replace(/^import .*$/gm, '').replace('export default {', 'globalThis.plugin = {')
 
 const fixtures = () => ({
-  '/desktop/items': {items: [{id: 'a1', title: 'A page', pinned: false, updated_at: '2026-06-01T00:00:00Z'}]},
+  '/desktop/deliverables': {deliverables: [{id: 'd-a1', title: 'A page', page_count: 1, cover_id: 'a1', pages: [{id: 'a1', title: 'A page', is_cover: true}], pinned: false, updated_at: '2026-06-01T00:00:00Z'}]},
   '/desktop/spaces': {spaces: [{id: 'ops', title: 'Ops space', status: 'warn', status_call: 'One thing'}], hub_url: 'https://example.test/hub'}
 })
 // Registry double: ctx.register(c) stores c under its area and returns a disposer, like the real registry (same id replaces).
@@ -24,6 +24,7 @@ function load({prefsArea = true, stored, decisions = {}, withSwitch = false, she
     ROUTES_AREA: 'routes', SIDEBAR_NAV_AREA: 'sidebar.nav', PALETTE_AREA: 'palette', Button: Symbol('Button'), EmptyState: Symbol('EmptyState'), SandboxedFrame: Symbol('SandboxedFrame'),
     useQuery: o => (o.enabled === false ? {} : {data: o.queryFn()}), useGatewayActivationEpoch: () => 0, useValue: x => x, useEffect() {},
     useState(init) { const i = idx++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], v => { slots[i] = v }] },
+    ...Object.fromEntries(['Badge','Codicon','ConfirmDialog','Dialog','DialogContent','DialogDescription','DialogFooter','DialogHeader','DialogTitle','DropdownMenu','DropdownMenuContent','DropdownMenuItem','DropdownMenuSeparator','DropdownMenuTrigger','Input','SearchField','SegmentedControl','Tabs','TabsList','TabsTrigger'].map(n => [n, Symbol(n)])), useQueryClient: () => ({invalidateQueries() {}}),
     jsx: make, jsxs: make,
     window: {location: {get hash() { return hash }, set hash(v) { hash = v }}, addEventListener() {}, removeEventListener() {}}, document: {documentElement: html}, MutationObserver,
     URLSearchParams, encodeURIComponent, console

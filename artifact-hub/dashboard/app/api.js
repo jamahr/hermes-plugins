@@ -74,6 +74,7 @@ export const api = {
   comments: (id) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments"),
   addComment: (id, body) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments", json("POST", body)),
   reply: (id, tid, body) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid) + "/reply", json("POST", body)),
+  deleteThread: (id, tid) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid), json("DELETE")),
   setThread: (id, tid, status) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid), json("PATCH", { status })),
   cancelJob: (id, jid) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/jobs/" + encodeURIComponent(jid), { method: "DELETE" }),
   job: (id, jid) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/jobs/" + encodeURIComponent(jid)),
@@ -81,12 +82,20 @@ export const api = {
   projects: () => fetchJSON(API + "/projects"),
   feedback: (text, itemId) => fetchJSON(API + "/feedback", json("POST", itemId ? { text, item_id: itemId } : { text })),
   spaces: () => fetchJSON(SPACES_API + "/spaces"),
+  // deliverables: what the Artifacts page lists; each holds pages (the items above)
+  deliverables: (archived, q, project) => fetchJSON(API + "/deliverables" + (archived || q || project ? "?" : "") + [archived ? "archived=1" : "", q ? "q=" + encodeURIComponent(q) : "", project ? "project=" + encodeURIComponent(project) : ""].filter(Boolean).join("&")),
+  deliverable: (id) => fetchJSON(API + "/deliverables/" + encodeURIComponent(id)),
+  patchDeliverable: (id, body) => fetchJSON(API + "/deliverables/" + encodeURIComponent(id), json("PATCH", body)),
+  mergeDeliverable: (id, into) => fetchJSON(API + "/deliverables/" + encodeURIComponent(id) + "/merge", json("POST", { into })),
+  movePage: (itemId, body) => fetchJSON(API + "/items/" + encodeURIComponent(itemId) + "/move", json("POST", body)),
 };
 
 export const renderUrl = (id, v, bust) => API + "/items/" + encodeURIComponent(id) + "/render" + (v || bust ? "?" : "") + (v ? "v=" + v : "") + (v && bust ? "&" : "") + (bust ? "r=" + bust : "");
 export const exportUrl = (id, fmt, v) => API + "/items/" + encodeURIComponent(id) + "/export?fmt=" + fmt + (v ? "&v=" + v : "");
 export const manifestUrl = (id) => API + "/items/" + encodeURIComponent(id) + "/manifest.json";
 export const iconUrl = (id, size) => API + "/items/" + encodeURIComponent(id) + "/icon-" + (size || 192) + ".png";
+
+export const deliverableHash = (did, pid) => "#/d/" + encodeURIComponent(did) + (pid ? "?p=" + encodeURIComponent(pid) : "");
 
 export function viewerUrl(item) {
   return (item && item.viewer_url) || location.origin + APP_PATH + "#/a/" + encodeURIComponent(item.id);

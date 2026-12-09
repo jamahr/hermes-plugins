@@ -14,7 +14,7 @@ import stat
 import time
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PLUGIN_ID = "artifact-hub"
 MAX_HTML = 16 * 1024 * 1024
 DEFAULT_BASE = "https://dashboard.example.com"
@@ -83,6 +83,10 @@ def viewer_url(item_id: str) -> str:
     return f"{public_base()}/dashboard-plugins/{PLUGIN_ID}/app/index.html#/a/{item_id}"
 
 
+def deliverable_url(did: str) -> str:
+    return f"{public_base()}/dashboard-plugins/{PLUGIN_ID}/app/index.html#/d/{did}"
+
+
 def _real(p) -> Path:
     return Path(os.path.realpath(os.path.expanduser(str(p))))
 
@@ -109,6 +113,15 @@ def allowed_roots() -> list[Path]:
         if rp not in out and str(rp) != "/":
             out.append(rp)
     return out
+
+
+def is_job_scratch(path) -> bool:
+    """True for anything under ``<store>/tmp/``: the work dirs of comment jobs (``tmp/job-*/work``) hold scratch copies of an
+    existing page and must never become artifacts of their own."""
+    try:
+        return _within(_real(path), _real(store_root() / "tmp"))
+    except (OSError, ValueError):
+        return False
 
 
 def _within(p: Path, root: Path) -> bool:

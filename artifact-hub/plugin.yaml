@@ -1,5 +1,5 @@
 name: artifact-hub
-version: 0.3.0
+version: 0.4.0
 description: "One private URL per HTML artifact on the Hermes dashboard: sandboxed viewer, element-pinned comments the agent answers and acts on, versions, export, thumbnails and a Cowork-style actions menu."
 author: jamahr
 kind: standalone

@@ -78,8 +78,16 @@ def summary(it, host):
             "viewer_url": "http://%s%sapp/index.html#/a/%s" % (host, STATIC, it["id"]), "source_status": it["source_status"]}
 
 
+def dsum(it, host):
+    """A one-page deliverable for a mock item (the mock has no grouping: every page is its own deliverable)."""
+    s = summary(it, host)
+    return dict(s, id="d-" + it["id"], cover_id=it["id"], page_count=1, title_auto=True, virtual=True, layout="page", share=None,
+                viewer_url="http://%s%sapp/index.html#/d/d-%s" % (host, STATIC, it["id"]), pages=[dict(s, is_cover=True, layout="page", share=None)])
+
+
 def full(it, host):
     d = summary(it, host)
+    d["deliverable"] = {"id": "d-" + it["id"], "title": it["title"], "page_count": 1, "is_cover": True}
     d.update({"source_path": it["source_path"], "owned": it["owned"], "versions": [{k: v[k] for k in ("n", "ts", "by", "note")} for v in it["versions"]], "origin": it["origin"], "thumb": it["thumb"]})
     return d
 
@@ -132,6 +140,10 @@ class H(BaseHTTPRequestHandler):
 
     def err(self, code, error, detail=""):
         self.send(code, {"error": error, "detail": detail})
+
+    def body_cached(self):
+        if not hasattr(self, "_b"): self._b = self.body()
+        return self._b
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -223,6 +235,20 @@ class H(BaseHTTPRequestHandler):
             if q.get("project"): out = [i for i in out if i["project"] == q["project"]]
             out.sort(key=lambda i: i["updated_at"], reverse=True)
             return self.send(200, {"items": out})
+        if p == "/deliverables" and method == "GET":
+            out = [dsum(i, host) for i in items.values() if bool(i["archived"]) == (q.get("archived") == "1")]
+            if q.get("q"): out = [d for d in out if q["q"].lower() in d["title"].lower()]
+            out.sort(key=lambda d: d["updated_at"], reverse=True); out.sort(key=lambda d: not d["pinned"])
+            return self.send(200, {"deliverables": out})
+        md = re.match(r"^/deliverables/d-([^/]+)$", p)
+        if md:
+            it = items.get(md.group(1))
+            if not it: return self.err(404, "not_found", "no such deliverable")
+            if method == "PATCH":
+                for k in ("pinned", "archived", "project"):
+                    if k in self.body_cached(): it[k] = self.body_cached()[k]
+                if "title" in self.body_cached(): it["title"] = self.body_cached()["title"]
+            return self.send(200, dsum(it, host))
         if p == "/projects": return self.send(200, {"projects": ["artifact-hub", "demo", "hermes-site", "notes"]})
         if p == "/prefs":
             if method == "PUT": STATE["prefs"] = self.body()

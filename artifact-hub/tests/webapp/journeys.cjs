@@ -3,7 +3,7 @@
 const { parseArgs, run } = require("./lib.cjs");
 const fs = require("fs");
 
-const LABELS = ["Share", "Activity", "Export", "Copy link", "Pop out", "Open in web", "Pin", "Install as app", "Rename", "Edit thumbnail", "Duplicate", "Move to…", "Refresh", "Give feedback", "Archive"];
+const LABELS = ["Share", "Activity", "Export", "Copy link", "Pop out", "Open in web", "Pin", "Install as app", "Rename", "Edit thumbnail", "Duplicate", "Move to…", "Move to project…", "Refresh", "Give feedback", "Archive"];
 const PNG1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const uniq = () => "t" + Date.now().toString(36);
@@ -98,27 +98,27 @@ add("hub-search", "core", async (T) => {
 
 add("hub-states", "core", async (T) => {
   // loading skeleton
-  await T.page.route("**/api/plugins/artifact-hub/items", async (r) => { await sleep(1800); r.continue(); });
+  await T.page.route("**/api/plugins/artifact-hub/deliverables", async (r) => { await sleep(1800); r.continue(); });
   await T.go("#/");
   await T.expect("loading skeleton shown", async () => (await T.page.locator(".card.skel").count()) > 0);
   await T.shot("hub-loading");
   await T.page.waitForSelector("article.card:not(.skel)", { timeout: 6000 });
-  await T.page.unroute("**/api/plugins/artifact-hub/items");
+  await T.page.unroute("**/api/plugins/artifact-hub/deliverables");
   // error + retry
-  await T.page.route("**/api/plugins/artifact-hub/items", (r) => r.fulfill({ status: 500, json: { error: "server_error", detail: "Simulated failure" } }));
+  await T.page.route("**/api/plugins/artifact-hub/deliverables", (r) => r.fulfill({ status: 500, json: { error: "server_error", detail: "Simulated failure" } }));
   await T.go("#/");
   await T.page.reload();
   await T.expect("error state with retry", async () => { await T.page.waitForSelector(".empty[role=alert] .btn", { timeout: 5000 }); return true; });
   await T.shot("hub-error");
-  await T.page.unroute("**/api/plugins/artifact-hub/items");
+  await T.page.unroute("**/api/plugins/artifact-hub/deliverables");
   await T.page.click(".empty[role=alert] .btn");
   await T.expect("retry recovers", async () => { await T.page.waitForSelector("article.card", { timeout: 5000 }); return true; });
   // empty
-  await T.page.route("**/api/plugins/artifact-hub/items", (r) => r.fulfill({ json: { items: [] } }));
+  await T.page.route("**/api/plugins/artifact-hub/deliverables", (r) => r.fulfill({ json: { deliverables: [] } }));
   await T.page.reload();
   await T.expect("empty state explains", async () => { await T.page.waitForSelector('[data-empty="all"]', { timeout: 5000 }); return /Ask Hermes for a page or deck; it shows up here/.test(await T.page.locator('[data-empty="all"]').textContent()); });
   await T.shot("hub-empty");
-  await T.page.unroute("**/api/plugins/artifact-hub/items");
+  await T.page.unroute("**/api/plugins/artifact-hub/deliverables");
   // spaces api 404 hides the section
   await T.page.route("**/api/plugins/hermes-spaces/spaces", (r) => r.fulfill({ status: 404, json: { error: "not_found" } }));
   await T.page.reload();
@@ -515,7 +515,7 @@ add("menu-pin-rename", "menu", async (T) => {
   // hub rename uses a sheet
   await T.go("#/");
   await T.page.waitForSelector("article.card");
-  await T.page.locator(`article.card[data-id="${it.id}"] .more`).click();
+  await T.page.locator(`article.card[data-item="${it.id}"] .more`).click();
   await menuClick(T, "Rename");
   await T.expect("hub Rename opens a sheet", async () => { await T.page.waitForSelector(".sheet input.field"); return true; });
   await T.shot("rename-sheet");
@@ -584,14 +584,14 @@ add("menu-thumb", "menu", async (T) => {
   await T.expect("captured thumbnail is not a flat block and shows the page", async () => { const st = await thumbStats(T, it.id); return st && st.w === 600 && st.h === 375 && st.distinct >= 12 && st.dominant < 0.9; }, "thumbnail looks flat");
   await T.page.keyboard.press("Escape");
   await T.go("#/");
-  await T.expect("hub card shows the thumbnail image", async () => { await T.page.waitForSelector("article.card"); return (await T.page.locator(`article.card[data-id="${it.id}"] img`).count()) === 1; });
+  await T.expect("hub card shows the thumbnail image", async () => { await T.page.waitForSelector("article.card"); return (await T.page.locator(`article.card[data-item="${it.id}"] img`).count()) === 1; });
   await T.shot("hub-with-thumb");
 }, { real: true, ignoreConsole: [/status of 400/, /Failed to load resource/] });
 
 add("menu-move-feedback", "menu", async (T) => {
   const it = await T.find("explainer");
   await T.openViewer(it);
-  await openMenu(T); await menuClick(T, "Move to…");
+  await openMenu(T); await menuClick(T, "Move to project…");
   await T.page.waitForSelector(".sheet-move [data-project]");
   await T.shot("move-sheet");
   await T.expect("lists No project + projects", async () => (await T.page.locator(".sheet-move [data-project]").count()) >= 2);
@@ -630,15 +630,15 @@ add("menu-archive", "menu", async (T) => {
   await T.shot("archive-confirm");
   await T.page.locator("[data-confirm]").click();
   await T.expect("back at hub with Undo toast", async () => { await T.page.waitForSelector(".hub h1"); await T.page.waitForSelector("#toast.show .toast-action"); return true; });
-  await T.expect("item gone from hub", async () => (await T.page.locator(`article.card[data-id="${it.id}"]`).count()) === 0);
+  await T.expect("item gone from hub", async () => (await T.page.locator(`article.card[data-item="${it.id}"]`).count()) === 0);
   await T.shot("archive-undo");
   await T.go("#/archived");
-  await T.expect("archived view lists it", async () => { await T.page.waitForSelector(`.arch-row[data-id="${it.id}"]`); return true; });
+  await T.expect("archived view lists it", async () => { await T.page.waitForSelector(`.arch-row[data-item="${it.id}"]`); return true; });
   await T.shot("archived-view");
-  await T.page.locator(`.arch-row[data-id="${it.id}"] button`).click();
-  await T.expect("Restore removes it from archived", async () => { await T.page.waitForTimeout(700); return (await T.page.locator(`.arch-row[data-id="${it.id}"]`).count()) === 0; });
+  await T.page.locator(`.arch-row[data-item="${it.id}"] button`).click();
+  await T.expect("Restore removes it from archived", async () => { await T.page.waitForTimeout(700); return (await T.page.locator(`.arch-row[data-item="${it.id}"]`).count()) === 0; });
   await T.go("#/");
-  await T.expect("restored item is back in hub", async () => { await T.page.waitForSelector("article.card"); return (await T.page.locator(`article.card[data-id="${it.id}"]`).count()) === 1; });
+  await T.expect("restored item is back in hub", async () => { await T.page.waitForSelector("article.card"); return (await T.page.locator(`article.card[data-item="${it.id}"]`).count()) === 1; });
   // undo path
   await T.openViewer(it);
   await openMenu(T); await menuClick(T, "Archive");
@@ -670,8 +670,8 @@ add("hub-cards", "core", async (T) => {
   await T.go("#/");
   await T.page.waitForSelector("article.card");
   const deck = await T.find("deck"), ex = await T.find("explainer");
-  await T.expect("deck card is labelled Deck", async () => (await T.page.locator(`article.card[data-id="${deck.id}"] .kind`).textContent()).trim() === "Deck");
-  await T.expect("page card is labelled Page", async () => (await T.page.locator(`article.card[data-id="${ex.id}"] .kind`).textContent()).trim() === "Page");
+  await T.expect("deck card is labelled Deck", async () => (await T.page.locator(`article.card[data-item="${deck.id}"] .kind`).textContent()).trim() === "Deck");
+  await T.expect("page card is labelled Page", async () => (await T.page.locator(`article.card[data-item="${ex.id}"] .kind`).textContent()).trim() === "Page");
   const m = await T.page.locator("article.card .card-thumb").first().evaluate((e) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return { ratio: r.width / r.height, border: cs.borderTopWidth, style: cs.borderTopStyle }; });
   await T.check("thumbnail area is a fixed 16:10", Math.abs(m.ratio - 1.6) < 0.02, JSON.stringify(m));
   await T.check("thumbnail has a 1px border", m.border === "1px" && m.style === "solid", JSON.stringify(m));
@@ -696,7 +696,7 @@ add("toasts", "core", async (T) => {
   // hub: a toast never lands on the page title or a card title (desktop: top-centre; phone: bottom, no sheet open)
   await T.go("#/");
   await T.page.waitForSelector("article.card");
-  await T.page.locator(`article.card[data-id="${it.id}"] .more`).click();
+  await T.page.locator(`article.card[data-item="${it.id}"] .more`).click();
   await menuClick(T, it.pinned ? "Unpin" : "Pin");
   await T.page.waitForSelector("#toast.show");
   const hub = await T.page.evaluate(() => {
@@ -711,7 +711,7 @@ add("toasts", "core", async (T) => {
   await T.expect("toast names the item", async () => (await T.toastText()).includes(it.title.slice(0, 20)));
   await T.shot("toast-hub");
   // restore the original pin state
-  await T.page.locator(`article.card[data-id="${it.id}"] .more`).click();
+  await T.page.locator(`article.card[data-item="${it.id}"] .more`).click();
   await menuClick(T, it.pinned ? "Pin" : "Unpin");
   // viewer: top-centre under the bar (desktop)
   await T.openViewer(it);
@@ -1039,6 +1039,173 @@ add("spaces-real", "spaces", async (T) => {
   await T.page.click(".back");
   await T.expect("back to the hub, Space still listed", async () => { await T.page.waitForSelector(".space-row"); return (await T.page.locator('.space-row[data-id="sample-space"]').count()) === 1; });
 }, { real: true, ignoreConsole: [] });
+
+// ================= deliverables (0.4.0): one card per deliverable, pages inside =================
+const walkthrough = async (T) => (await T.api("/deliverables")).deliverables.find((d) => d.title === "Board walkthrough");
+const onPage = async (T, id) => T.page.waitForFunction((p) => location.hash.includes("p=" + encodeURIComponent(p)), id, { timeout: 5000 });
+const activeTab = (T) => T.page.locator('.page-tab[aria-selected="true"] .page-tab-title').textContent();
+
+add("deliverable-hub", "core", async (T) => {
+  const wt = await walkthrough(T), all = (await T.api("/deliverables")).deliverables, rawItems = (await T.api("/items")).items;
+  await T.check("harness has a 4-page deliverable", wt && wt.page_count === 4 && rawItems.length > all.length, JSON.stringify({ d: all.length, items: rawItems.length }));
+  await T.go("#/");
+  await T.page.waitForSelector("article.card");
+  await T.expect("one card per deliverable, not per page", async () => (await T.page.locator("article.card").count()) === all.length);
+  const card = T.page.locator(`article.card[data-id="${wt.id}"]`);
+  await T.expect("multi-page card says '4 pages'", async () => (await card.locator(".kind").textContent()).trim() === "4 pages" && /4 pages/.test(await card.locator(".card-meta").textContent()));
+  await T.expect("card title is the deliverable title, not a page title", async () => (await card.locator(".card-title").textContent()).trim() === "Board walkthrough");
+  await T.expect("single-page cards keep Deck / Page", async () => (await T.page.locator(".card:not(.multi) .kind").allTextContents()).every((t) => ["Deck", "Page"].includes(t.trim())));
+  await T.shot("deliverables-hub");
+  // search finds a deliverable by the title of a page inside it, and says which page matched
+  await T.page.fill(".search-input", "risks and how");
+  await T.page.waitForTimeout(300);
+  await T.expect("search by page title shows the deliverable", async () => (await T.page.locator("article.card").count()) === 1 && (await T.page.locator("article.card .card-title").textContent()).trim() === "Board walkthrough");
+  await T.expect("and names the matching page", async () => /Risks and how we handle them/.test(await T.page.locator('[data-match="page"]').textContent()));
+  await T.shot("deliverables-hub-search");
+  await T.page.fill(".search-input", "");
+  await T.page.waitForTimeout(250);
+  await T.expect("Artifacts filter keeps the deliverables", async () => { await T.page.click('.chip-btn[data-f="artifacts"]'); const n = await T.page.locator("article.card").count(); await T.page.click('.chip-btn[data-f="all"]'); return n === all.length; });
+  // a multi-page card's menu is the deliverable menu: Rename, Pin, Archive
+  await T.page.locator(`article.card[data-id="${wt.id}"] .more`).click();
+  await T.expect("multi-page card menu: Open, Copy link, Pin, Rename, Move to project…, Merge into…, Archive", async () => JSON.stringify((await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((x) => x.trim())) === JSON.stringify(["Open", "Copy link", "Pin", "Rename", "Move to project…", "Merge into…", "Archive"]));
+  await T.shot("deliverables-card-menu");
+  await T.page.keyboard.press("Escape");
+}, { real: true });
+
+add("deliverable-open", "core", async (T) => {
+  const wt = await walkthrough(T);
+  await T.go("#/");
+  await T.page.waitForSelector("article.card");
+  await T.page.locator(`article.card[data-id="${wt.id}"] .card-title`).click();
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.frameReady();
+  await T.expect("opens the deliverable route", async () => T.page.url().includes("#/d/" + wt.id));
+  await T.expect("bar shows the deliverable title, sub line shows the page", async () => (await T.page.locator(".vt-name").textContent()) === "Board walkthrough" && (await T.page.locator(".vt-sub").textContent()).startsWith(wt.pages[0].title));
+  await T.expect("switcher lists 4 pages, cover first and selected", async () => {
+    const tabs = T.page.locator(".page-tab");
+    return (await tabs.count()) === 4 && (await tabs.first().getAttribute("aria-selected")) === "true" && /Cover/.test(await tabs.first().textContent()) && (await T.page.locator(".page-tab-title").first().textContent()) === wt.pages[0].title;
+  });
+  await T.expect("tab names are page titles, not file names", async () => (await T.page.locator(".page-tab-title").allTextContents()).every((t) => !/\.html|^\d\d-/.test(t)));
+  await T.expect("the cover page is what the frame shows", async () => /moving the sites/i.test(await T.frame().locator("h1").first().textContent()));
+  await T.shot("deliverable-open");
+  await T.page.locator(".page-tab").nth(1).click();
+  await onPage(T, wt.pages[1].id);
+  await T.frameReady();
+  await T.expect("clicking a tab opens that page", async () => /The ask/.test(await T.frame().locator("h1").first().textContent()) && (await activeTab(T)) === wt.pages[1].title);
+  await T.expect("page counter", async () => T.phone || (await T.page.locator(".page-count").textContent()).trim() === "2 of 4");
+  await T.page.locator('.page-tab[aria-selected="true"]').focus();
+  await T.page.keyboard.press("ArrowRight");
+  await onPage(T, wt.pages[2].id);
+  await T.expect("ArrowRight on the tab list moves to the next page", async () => (await activeTab(T)) === wt.pages[2].title);
+  await T.page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await T.page.keyboard.press("ArrowLeft");
+  await onPage(T, wt.pages[1].id);
+  await T.expect("ArrowLeft anywhere in the viewer goes back one page", async () => (await activeTab(T)) === wt.pages[1].title);
+  // a per-page link still opens the same page, now with its siblings
+  await T.go("#/a/" + encodeURIComponent(wt.pages[3].id));
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.expect("a page's own #/a/ link still works and shows its siblings", async () => (await T.page.locator(".page-tab").count()) === 4 && (await activeTab(T)) === wt.pages[3].title);
+  await T.shot("deliverable-page-link");
+  await T.go("#/d/" + encodeURIComponent(wt.id) + "?p=" + encodeURIComponent(wt.pages[2].id));
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.expect("?p= opens that page", async () => (await activeTab(T)) === wt.pages[2].title);
+}, { real: true });
+
+// 14 pages: a tab strip ran off the right edge and truncated labels looked identical. More than 6 pages = prev/next + a numbered page list.
+add("deliverable-many-pages", "core", async (T) => {
+  const lw = (await T.api("/deliverables")).deliverables.find((d) => d.title === "Long walkthrough");
+  await T.check("harness has a 14-page deliverable", lw && lw.pages.length === 14, JSON.stringify(lw && lw.pages.length));
+  const P = lw.pages;
+  const pick = () => T.page.locator(".page-pick .page-tab-n").textContent();
+  await T.go("#/d/" + encodeURIComponent(lw.id));
+  await T.page.waitForSelector(".pages-bar .page-pick");
+  await T.frameReady();
+  await T.expect("no tab strip, no clipped tabs", async () => (await T.page.locator(".page-tab").count()) === 0);
+  await T.expect("the bar fits the screen (nothing runs off the right edge)", async () => T.page.evaluate(() => { const b = document.querySelector(".pages-bar"); return b.scrollWidth <= b.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1; }));
+  await T.expect("picker shows page number and title; previous is off on page 1", async () => (await pick()).trim() === "1" && (await T.page.locator(".page-pick-title").textContent()) === P[0].title && (await T.page.locator(".page-prev").isDisabled()) && !(await T.page.locator(".page-next").isDisabled()));
+  await T.page.locator(".page-pick").click();
+  await T.page.waitForSelector(".page-list-pop .page-opt");
+  await T.expect("the list has all 14 pages, numbered, full titles", async () => {
+    const rows = await T.page.locator(".page-list-pop .page-opt").evaluateAll((els) => els.map((e) => ({ n: e.querySelector(".page-tab-n").textContent, t: e.querySelector(".mi-label").textContent, clipped: e.querySelector(".mi-label").scrollWidth > e.querySelector(".mi-label").clientWidth + 1 })));
+    return rows.length === 14 && rows.every((r, i) => r.n === String(i + 1) && r.t === P[i].title && !r.clipped) && rows[0].t !== rows[1].t;
+  });
+  await T.expect("the open page is marked and the list fits the viewport", async () => T.page.evaluate(() => { const p = document.querySelector(".page-list-pop"), r = p.getBoundingClientRect(); return !!p.querySelector('[aria-current="page"]') && r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight; }));
+  await T.shot("deliverable-many-pages-list");
+  await T.page.locator(".page-list-pop .page-opt").nth(7).click();
+  await onPage(T, P[7].id);
+  await T.frameReady();
+  await T.expect("picking row 8 opens page 8 and closes the list", async () => (await pick()).trim() === "8" && (await T.page.locator(".page-list-pop").count()) === 0 && (await T.page.locator(".page-pick-title").textContent()) === P[7].title);
+  await T.shot("deliverable-many-pages");
+  await T.page.locator(".page-next").click();
+  await onPage(T, P[8].id);
+  await T.expect("Next opens page 9", async () => (await pick()).trim() === "9");
+  await T.page.locator(".page-prev").click();
+  await onPage(T, P[7].id);
+  await T.expect("Previous opens page 8", async () => (await pick()).trim() === "8");
+  await T.page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await T.page.keyboard.press("ArrowRight");
+  await onPage(T, P[8].id);
+  await T.frameReady();
+  await T.expect("ArrowRight steps to page 9, ArrowLeft back", async () => { await T.page.keyboard.press("ArrowLeft"); await onPage(T, P[7].id); return (await pick()).trim() === "8"; });
+  await T.page.locator(".page-pick").click();
+  await T.page.waitForSelector(".page-list-pop");
+  await T.page.keyboard.press("Escape");
+  await T.expect("Escape closes the list", async () => (await T.page.locator(".page-list-pop").count()) === 0);
+  await T.go("#/d/" + encodeURIComponent(lw.id) + "?p=" + encodeURIComponent(P[13].id));
+  await T.page.waitForSelector(".pages-bar .page-pick");
+  await T.expect("last page: Next is off", async () => (await T.page.locator(".page-next").isDisabled()) && (await pick()).trim() === "14");
+}, { real: true });
+
+add("deliverable-menus", "menu", async (T) => {
+  const wt = await walkthrough(T), other = (await T.api("/deliverables")).deliverables.find((d) => d.id !== wt.id);
+  const page = wt.pages[2];
+  await T.go("#/d/" + encodeURIComponent(wt.id) + "?p=" + encodeURIComponent(page.id));
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.frameReady();
+  await openMenu(T);
+  await T.expect("page menu has Move to…, Split out, Set as cover", async () => { const l = (await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((x) => x.trim()); return ["Move to…", "Split out", "Set as cover", "Move to project…"].every((x) => l.includes(x)); });
+  await T.shot("deliverables-page-menu");
+  await menuClick(T, "Move to…");
+  await T.page.waitForSelector(".sheet-pick [data-did]");
+  await T.expect("Move to… lists the other deliverables with page counts", async () => (await T.page.locator(".sheet-pick [data-did]").count()) === (await T.api("/deliverables")).deliverables.length - 1 && /1 page/.test(await T.page.locator(".sheet-pick").textContent()));
+  await T.shot("deliverables-move-to");
+  await T.page.locator(`.sheet-pick [data-did="${other.id}"]`).click();
+  await T.expect("page moved: it is in the other deliverable now", async () => { await T.page.waitForTimeout(600); return (await T.api(`/items/${page.id}`)).deliverable.id === other.id; });
+  await T.expect("viewer follows the page into its new deliverable", async () => { await T.page.waitForSelector(".pages-bar .page-tab"); return (await T.page.locator(".page-tab").count()) === 2 && (await T.page.locator(".vt-name").textContent()) === other.title; });
+  // split it back out, then file it back into the walkthrough: nothing is lost on the way
+  await openMenu(T); await menuClick(T, "Split out");
+  await T.expect("Split out: the page is alone in a new deliverable", async () => { await T.page.waitForTimeout(700); const it = await T.api(`/items/${page.id}`); return it.deliverable.page_count === 1 && it.deliverable.id !== other.id; });
+  const now = (await T.api(`/items/${page.id}`)).deliverable;
+  await T.api(`/items/${page.id}/move`, { method: "POST", data: { deliverable: wt.id } });
+  await T.expect("page back in the walkthrough, its version untouched", async () => { const it = await T.api(`/items/${page.id}`); return it.deliverable.id === wt.id && it.current_version >= 1; });
+  await T.expect("emptied deliverable is gone", async () => (await T.api(`/deliverables/${now.id}`)).error === "not_found");
+  // Set as cover, then put the original cover back
+  await T.go("#/d/" + encodeURIComponent(wt.id) + "?p=" + encodeURIComponent(page.id));
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await openMenu(T); await menuClick(T, "Set as cover");
+  await T.expect("Set as cover: it leads the switcher", async () => { await T.page.waitForTimeout(700); return (await T.api(`/deliverables/${wt.id}`)).cover_id === page.id; });
+  await T.api(`/deliverables/${wt.id}`, { method: "PATCH", data: { cover: wt.cover_id } });
+  // the deliverable menu on the switcher bar: Rename + Pin
+  await T.go("#/d/" + encodeURIComponent(wt.id));
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.page.click('[data-act="deliverable-menu"]');
+  await T.expect("deliverable menu: Copy link, Pin, Rename, Move to project…, Merge into…, Archive", async () => JSON.stringify((await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((x) => x.trim())) === JSON.stringify(["Copy link", "Pin", "Rename", "Move to project…", "Merge into…", "Archive"]));
+  await menuClick(T, "Rename");
+  const nt = "Board walkthrough " + uniq();
+  await T.page.locator(".sheet input.field").fill(nt);
+  await T.page.locator(".sheet .btn.primary").click();
+  await T.expect("Rename changes the deliverable title everywhere", async () => { await T.page.waitForTimeout(600); return (await T.api(`/deliverables/${wt.id}`)).title === nt && (await T.page.locator(".vt-name").textContent()) === nt; });
+  await T.api(`/deliverables/${wt.id}`, { method: "PATCH", data: { title: "Board walkthrough" } });
+  await T.page.reload();
+  await T.page.waitForSelector(".pages-bar .page-tab");
+  await T.page.click('[data-act="deliverable-menu"]'); await menuClick(T, "Pin");
+  await T.expect("Pin pins the deliverable", async () => { await T.page.waitForTimeout(500); return (await T.api(`/deliverables/${wt.id}`)).pinned === true; });
+  await T.go("#/");
+  await T.page.waitForSelector("article.card");
+  await T.expect("pinned deliverable leads the grid", async () => (await T.page.locator("article.card").first().getAttribute("data-id")) === wt.id && (await T.page.locator('[data-section="pinned"] article.card').count()) >= 1);
+  await T.shot("deliverables-hub-pinned");
+  await T.api(`/deliverables/${wt.id}`, { method: "PATCH", data: { pinned: false } });
+}, { real: true });
 
 if (require.main === module) {
   const args = parseArgs(process.argv);

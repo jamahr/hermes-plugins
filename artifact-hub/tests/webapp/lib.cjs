@@ -151,7 +151,7 @@ function makeT(page, ctx, base, args, tag, journey) {
           if (fs < 12) out.small.push(`${el.tagName.toLowerCase()}.${(el.className || "").toString().slice(0, 30)} ${fs}px "${t.slice(0, 20)}"`);
         }
         // visible elements poking past the right edge (excluding off-screen sheets mid-animation)
-        out.wide = Array.from(document.querySelectorAll("body *")).filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > window.innerWidth + 1 && getComputedStyle(e).position !== "fixed" && !e.closest(".sheet, .pop, #toast, .threads, iframe") && !e.closest("[style*='overflow']"); }).slice(0, 3).map((e) => e.tagName + "." + e.className);
+        out.wide = Array.from(document.querySelectorAll("body *")).filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > window.innerWidth + 1 && getComputedStyle(e).position !== "fixed" && !e.closest(".sheet, .pop, #toast, .threads, .page-tabs, iframe") && !e.closest("[style*='overflow']"); }).slice(0, 3).map((e) => e.tagName + "." + e.className);
         return out;
       });
       T.check(`no horizontal overflow (${args.width})`, r.overflow <= 0 && !r.wide.length, `scrollWidth over by ${r.overflow}; ${r.wide.join(",")}`);

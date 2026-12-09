@@ -1,10 +1,11 @@
-// The hub: pinned + recent artifacts, Spaces, search, filters, archived view.
+// The hub: pinned + recent deliverables (one card each, pages inside), Spaces, search, filters, archived view.
 import { h, ic, icon, clear, edited, ago, debounce, $ } from "./util.js";
-import { api } from "./api.js";
+import { api, deliverableHash } from "./api.js";
 import { openItemMenu, placeholderEl, errorBlock } from "./menu.js";
+import { openDeliverableMenu, renameDeliverableSheet, pagesLabel } from "./deliverables.js";
 import { toast } from "./ui.js";
 
-const cache = { items: null, spaces: undefined, at: 0 };
+const cache = { items: null, spaces: undefined, at: 0 };  // items = deliverables (the name stays for the hub's cache shape)
 
 function thumbEl(item) {
   const box = h("div", { class: "card-thumb", "data-layout": item.layout === "deck" ? "deck" : "page" });
@@ -16,23 +17,31 @@ function thumbEl(item) {
   return box;
 }
 
-function card(item, app, onChange) {
-  const href = "#/a/" + encodeURIComponent(item.id);
+function card(item, app, onChange, q) {
+  const href = deliverableHash(item.id);
+  const multi = item.page_count > 1;
   const thumb = h("a", { class: "card-link", href, tabindex: "-1", "aria-hidden": "true" }, thumbEl(item));
   if (item.open_comments > 0) thumb.querySelector(".card-thumb").append(h("span", { class: "badge", title: item.open_comments + " open comment" + (item.open_comments === 1 ? "" : "s") }, ic("comment", 14), String(item.open_comments)));
   if (item.pinned) thumb.querySelector(".card-thumb").append(h("span", { class: "pinmark", "aria-label": "Pinned", html: icon("pin", 14) }));
-  thumb.querySelector(".card-thumb").append(h("span", { class: "kind kind-" + (item.layout === "deck" ? "deck" : "page"), "data-kind": item.layout === "deck" ? "Deck" : "Page", text: item.layout === "deck" ? "Deck" : "Page" }));
+  const kind = multi ? pagesLabel(item.page_count) : item.layout === "deck" ? "Deck" : "Page";
+  thumb.querySelector(".card-thumb").append(h("span", { class: "kind kind-" + (multi ? "pages" : item.layout === "deck" ? "deck" : "page"), "data-kind": kind, text: kind }));
   const more = h("button", { class: "icon-btn more", type: "button", "aria-label": "More actions for " + item.title, "aria-haspopup": "menu", html: icon("more") });
   more.addEventListener("click", (e) => {
     e.preventDefault();
-    openItemMenu(more, { item, where: "hub", navigate: app.navigate, changed: () => onChange(), removed: () => onChange(), restored: () => onChange(), refresh: () => onChange(true) });
+    if (multi) { openDeliverableMenu(more, { del: item, where: "hub", navigate: app.navigate, changed: () => onChange(), removed: () => onChange(), restored: () => onChange(), merged: () => onChange() }); return; }
+    // one page: the card's menu is that page's full menu (Share, Export, Duplicate…); Rename names the deliverable, Move to… files the page elsewhere
+    const page = Object.assign({}, item.pages[0], { project: item.project, created_at: item.created_at, deliverable: { id: item.id, title: item.title, page_count: 1, is_cover: true } });
+    openItemMenu(more, { item: page, where: "hub", navigate: app.navigate, changed: () => onChange(), removed: () => onChange(), restored: () => onChange(), refresh: () => onChange(true), moved: () => onChange(),
+      rename: () => renameDeliverableSheet({ del: item, changed: () => onChange() }) });
   });
-  return h("article", { class: "card", data: { id: item.id } }, thumb,
+  const hits = q ? (item.matched_pages || []).filter((x) => !String(item.title).toLowerCase().includes(q)) : [];
+  return h("article", { class: "card" + (multi ? " multi" : ""), data: { id: item.id, item: item.cover_id, pages: String(item.page_count) } }, thumb,
     h("div", { class: "card-body" },
       h("div", { class: "card-text" },
         h("a", { class: "card-title", href, text: item.title }),
         item.share ? h("span", { class: "chip public-badge" }, ic("globe", 14), " Public") : null,
-        h("div", { class: "card-meta" }, edited(item.updated_at), item.project ? h("span", { class: "proj", text: " · " + item.project }) : null)),
+        h("div", { class: "card-meta" }, multi ? pagesLabel(item.page_count) + " · " : null, edited(item.updated_at), item.project ? h("span", { class: "proj", text: " · " + item.project }) : null),
+        hits.length ? h("div", { class: "card-match small muted", "data-match": "page", text: "Page: " + hits.map((x) => x.title).slice(0, 2).join(", ") + (hits.length > 2 ? " +" + (hits.length - 2) : "") }) : null),
       more));
 }
 
@@ -74,11 +83,14 @@ export function mountHub(root, app) {
   input.addEventListener("keydown", (e) => { if (e.key === "Escape" && input.value) { e.stopPropagation(); clearBtn.click(); } else if (e.key === "Escape") input.blur(); });
 
   function matches(t, extra) { const q = state.q.toLowerCase(); return !q || String(t || "").toLowerCase().includes(q) || String(extra || "").toLowerCase().includes(q); }
+  // a deliverable matches by its title, its project, or the title of any page inside it
+  const delMatches = (d) => matches(d.title, d.project) || (d.pages || []).some((p) => matches(p.title));
+  const delWithHits = (d) => Object.assign({}, d, { matched_pages: state.q ? (d.pages || []).filter((p) => matches(p.title)).map((p) => ({ id: p.id, title: p.title })) : [] });
 
   function paint() {
     chips.querySelectorAll(".chip-btn").forEach((b) => { const on = b.dataset.f === state.filter; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     if (!cache.items) return;
-    const items = cache.items.filter((i) => matches(i.title, i.project));
+    const items = cache.items.filter(delMatches).map(delWithHits);
     const spaces = (cache.spaces || []).filter((s) => matches(s.title, s.headline));
     const showA = state.filter !== "spaces", showS = state.filter !== "artifacts" && cache.spaces && cache.spaces.length;
     clear(body);
@@ -87,8 +99,8 @@ export function mountHub(root, app) {
     if (showA && !cache.items.length && !state.q) { any = true; body.append(emptyState()); }
     if (showA) {
       const pinned = items.filter((i) => i.pinned), recent = items.filter((i) => !i.pinned);
-      if (pinned.length) { any = true; body.append(section("Pinned", pinned.length, h("div", { class: "grid", data: { section: "pinned" } }, pinned.map((i) => card(i, app, onChange))))); }
-      if (recent.length) { any = true; body.append(section(pinned.length ? "Recent" : "Recent", recent.length, h("div", { class: "grid", data: { section: "recent" } }, recent.map((i) => card(i, app, onChange))))); }
+      if (pinned.length) { any = true; body.append(section("Pinned", pinned.length, h("div", { class: "grid", data: { section: "pinned" } }, pinned.map((i) => card(i, app, onChange, state.q.toLowerCase()))))); }
+      if (recent.length) { any = true; body.append(section(pinned.length ? "Recent" : "Recent", recent.length, h("div", { class: "grid", data: { section: "recent" } }, recent.map((i) => card(i, app, onChange, state.q.toLowerCase()))))); }
     }
     if (showS && spaces.length) { any = true; body.append(section("Spaces", spaces.length, h("div", { class: "space-list" }, spaces.map(spaceRow)))); }
     if (!any) body.append(emptyState());
@@ -112,9 +124,9 @@ export function mountHub(root, app) {
     loading = true;
     if (!cache.items) body.replaceChildren(skeletonGrid());
     try {
-      const [items, spaces] = await Promise.all([api.items(false), cache.spaces === null && !force ? Promise.resolve(null) : api.spaces().then((r) => r.spaces || []).catch(() => null)]);
+      const [items, spaces] = await Promise.all([api.deliverables(false), cache.spaces === null && !force ? Promise.resolve(null) : api.spaces().then((r) => r.spaces || []).catch(() => null)]);
       if (!alive) return;
-      cache.items = items.items || [];
+      cache.items = items.deliverables || [];
       if (spaces !== null || cache.spaces === undefined) cache.spaces = spaces;
       cache.at = Date.now();
       paint();
@@ -146,15 +158,15 @@ export function mountArchived(root, app) {
   async function load() {
     body.replaceChildren(skeletonGrid());
     try {
-      const r = await api.items(true);
+      const r = await api.deliverables(true);
       if (!alive) return;
-      const items = r.items || [];
+      const items = r.deliverables || [];
       if (!items.length) { body.replaceChildren(h("div", { class: "empty", "data-empty": "archived" }, h("div", { class: "empty-ic", html: icon("archive", 28) }), h("h3", { text: "Nothing archived" }), h("p", { class: "muted", text: "Archived artifacts wait here until you restore them." }))); return; }
-      body.replaceChildren(h("ul", { class: "arch-list" }, items.map((it) => h("li", { class: "arch-row", data: { id: it.id } },
-        h("div", { class: "arch-main" }, h("div", { class: "arch-title", text: it.title }), h("div", { class: "muted small", text: edited(it.updated_at) })),
+      body.replaceChildren(h("ul", { class: "arch-list" }, items.map((it) => h("li", { class: "arch-row", data: { id: it.id, item: it.cover_id } },
+        h("div", { class: "arch-main" }, h("div", { class: "arch-title", text: it.title }), h("div", { class: "muted small", text: (it.page_count > 1 ? pagesLabel(it.page_count) + " · " : "") + edited(it.updated_at) })),
         h("button", { class: "btn small", type: "button", text: "Restore", onclick: async (e) => {
           e.currentTarget.disabled = true;
-          try { await api.patch(it.id, { archived: false }); cache.items = null; toast("Restored “" + it.title + "”", { action: { label: "Open", fn: () => app.navigate("#/a/" + encodeURIComponent(it.id)) } }); load(); } catch (er) { e.currentTarget.disabled = false; toast(er.detail || "Couldn't restore."); }
+          try { await api.patchDeliverable(it.id, { archived: false }); cache.items = null; toast("Restored “" + it.title + "”", { action: { label: "Open", fn: () => app.navigate(deliverableHash(it.id)) } }); load(); } catch (er) { e.currentTarget.disabled = false; toast(er.detail || "Couldn't restore."); }
         } })))));
     } catch (e) { if (alive && e.status !== 401) body.replaceChildren(errorBlock(e, load)); }
   }

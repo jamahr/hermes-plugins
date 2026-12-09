@@ -15,6 +15,7 @@ _WS = " \t\n\r\f"
 MAX_ATTRS = 512
 _TITLE_END = re.compile(r"</title\s*>", re.I)
 _H1_END = re.compile(r"</h1\s*>", re.I)
+_H2_END = re.compile(r"</h2\s*>", re.I)
 _STYLE_END = re.compile(r"</style", re.I)
 _URL_OPEN = re.compile(r"url\(", re.I)
 _URL_STOP = re.compile(r"""[)"']""")
@@ -208,7 +209,7 @@ def _strip_tags(s: str) -> str:
 
 def element_text(html: str, tag: str) -> str | None:
     """Inner text of the first ``<tag>…</tag>`` with inner tags removed, or None. Linear."""
-    end_re = _TITLE_END if tag == "title" else _H1_END
+    end_re = {"title": _TITLE_END, "h2": _H2_END}.get(tag, _H1_END)
     t = first_tag(html, tag)
     if t is None or not t.closed:
         return None

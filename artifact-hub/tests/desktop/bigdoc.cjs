@@ -19,16 +19,20 @@ const PLUGIN = path.join(__dirname, '../../desktop/plugin.js');
 
 const FRAME = REAL_FRAME
   ? `export {SandboxedFrame} from '@/components/ui/sandboxed-frame';`
-  : `import {createElement as h} from 'react';
-export const SandboxedFrame = ({className, ref, src, title}) => /^(data:|https?:)/.test(src) ? h('iframe', {className, ref, src, title, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer'}) : null;`;
+  : `import {createElement as hf} from 'react';
+export const SandboxedFrame = ({className, ref, src, title}) => /^(data:|https?:)/.test(src) ? hf('iframe', {className, ref, src, title, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer'}) : null;`;
 const SDK = `
 import {createElement as h} from 'react';
 ${FRAME}
-export {useQuery} from '@tanstack/react-query';
+export {useQuery, useQueryClient} from '@tanstack/react-query';
 export const host = {state: {profile: 'default'}, navigate: p => { location.hash = '#' + p }, pluginDecisions: {get: () => ({})}};
 export const ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'sidebar.nav', PALETTE_AREA = 'palette';
 export const useValue = x => x, useGatewayActivationEpoch = () => 0;
-export const Button = ({children, ...p}) => h('button', p, children), EmptyState = ({title, description}) => h('p', {}, title, description);`;
+export const Button = ({children, ...p}) => h('button', p, children), EmptyState = ({title, description}) => h('p', {}, title, description);
+const Box = ({children}) => h('span', {}, children);
+export const Badge = Box, Codicon = () => null, ConfirmDialog = () => null, Dialog = () => null, DialogContent = Box, DialogDescription = Box, DialogFooter = Box, DialogHeader = Box, DialogTitle = Box,
+  DropdownMenu = Box, DropdownMenuContent = Box, DropdownMenuItem = Box, DropdownMenuSeparator = () => null, DropdownMenuTrigger = Box, Tabs = Box, TabsList = Box, TabsTrigger = Box,
+  Input = p => h('input', p), SearchField = ({value, placeholder}) => h('input', {value, placeholder, readOnly: true}), SegmentedControl = ({options}) => h('div', {}, options.map(o => h('button', {key: o.id}, o.label)));`;
 
 async function bundle(source) {
   const out = await build({
@@ -41,7 +45,7 @@ plugin.register({register(x) { if (x.area === 'routes') render = x.render; retur
   rest: async p => { const r = await fetch('/api' + p); const d = await r.json(); if (!r.ok) throw new Error(d.detail); return d },
   storage: {get: () => null, set: () => {}}, os: {openExternal: () => {}}});
 createRoot(document.getElementById('root')).render(h(QueryClientProvider, {client: new QueryClient({defaultOptions: {queries: {retry: false}}})}, h(render)));`, resolveDir: __dirname },
-    nodePaths: [DEPS], bundle: true, write: false, platform: 'browser', jsx: 'automatic', alias: { '@': DESKTOP_SRC }, loader: { '.tsx': 'tsx', '.ts': 'ts' },
+    nodePaths: [DEPS], bundle: true, write: false, platform: 'browser', jsx: 'automatic', alias: { '@': DESKTOP_SRC }, loader: { '.tsx': 'tsx', '.ts': 'ts', '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'error',
     plugins: [{ name: 'sdk', setup(b) {
       b.onResolve({ filter: /^(hub-plugin|@hermes\/plugin-sdk)$/ }, a => ({ path: a.path, namespace: 'fx' }));
@@ -66,9 +70,10 @@ async function open(browser, js, padBytes, settle = 6000, csp = CSP) {
     if (u === '/bundle.js') return route.fulfill({ contentType: 'application/javascript', body: js });
     if (u === '/probe') return route.fulfill({ body: 'x', headers: { 'access-control-allow-origin': '*' } }); // CORS-open, so only the CSP can block it
     const j = o => route.fulfill({ json: o });
-    if (u === '/api/desktop/items') return j({ items: [] });
+    if (u === '/api/desktop/deliverables') return j({ deliverables: [] });
+    if (u === '/api/desktop/deliverables/d-one') return j({ id: 'd-one', title: 'Big page', page_count: 1, cover_id: 'one', pinned: false, updated_at: '2026-01-01', pages: [{ id: 'one', title: 'Big page', is_cover: true }] });
     if (u === '/api/desktop/spaces') return j({ spaces: [], hub_url: 'https://example.test/hub' });
-    if (u === '/api/desktop/items/one') return j({ id: 'one', title: 'Big page', current_version: 1, viewer_url: 'https://example.test/a', updated_at: '2026-01-01' });
+    if (u === '/api/desktop/items/one') return j({ id: 'one', title: 'Big page', current_version: 1, viewer_url: 'https://example.test/a', updated_at: '2026-01-01', deliverable: { id: 'd-one', page_count: 1 } });
     if (u === '/api/desktop/items/one/document') return j({ html: page(padBytes), version: 1, csp });
     throw new Error('unexpected route ' + u);
   });

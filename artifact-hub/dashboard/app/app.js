@@ -76,7 +76,8 @@ function route() {
   window.scrollTo(0, 0);
   document.documentElement.classList.remove("in-viewer");
   let m;
-  if ((m = /^\/a\/([^/]+)$/.exec(path))) { document.documentElement.classList.add("in-viewer"); current = mountViewer(root, app, decodeURIComponent(m[1]), params); }
+  if ((m = /^\/d\/([^/]+)$/.exec(path))) { document.documentElement.classList.add("in-viewer"); current = mountViewer(root, app, null, params, { did: decodeURIComponent(m[1]) }); }
+  else if ((m = /^\/a\/([^/]+)$/.exec(path))) { document.documentElement.classList.add("in-viewer"); current = mountViewer(root, app, decodeURIComponent(m[1]), params); }
   else if ((m = /^\/s\/([^/]+)$/.exec(path))) { document.documentElement.classList.add("in-viewer"); current = mountSpaceRoute(root, decodeURIComponent(m[1])); }
   else if (path === "/archived") current = mountArchived(root, app);
   else current = mountHub(root, app);

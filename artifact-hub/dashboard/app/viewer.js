@@ -1,11 +1,13 @@
 // The artifact viewer: sandboxed frame, live reload, comment mode, threads panel, Present.
 import { h, ic, icon, clear, edited, ago, short, $, $$ } from "./util.js";
-import { api, renderUrl } from "./api.js";
+import { api, renderUrl, deliverableHash } from "./api.js";
 import { markdownEl } from "./markdown.js";
 import { openItemMenu, applyInstallMeta, resetInstallMeta, shareSheet, installSheet, restoreVersion, errorBlock } from "./menu.js";
+import { openDeliverableMenu, pagesLabel } from "./deliverables.js";
 import { openSheet, closePopover, openPopover, placeNear, toast, isPhone, isWide } from "./ui.js";
 
 const POLL_MS = 3000;
+const PAGE_TABS_MAX = 6;   // up to this many pages: a tab strip; more: previous/next + a numbered page list
 const ME = "owner";
 // Everything the frame sends is untrusted: strings stay strings (shown as text only), numbers must be finite.
 const plain = (v, n) => String(typeof v === "string" ? v : "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, n);
@@ -17,8 +19,16 @@ const cleanAnchor = (a) => {
   return { selector: plain(a.selector, 500), text: plain(a.text, 120), xpct: pct(a.xpct), ypct: pct(a.ypct), snippet: typeof a.snippet === "string" ? a.snippet.slice(0, 2000) : "" };
 };
 
-export function mountViewer(root, app, id, params) {
+// Desk quick replies (contract 2026-12-09). Item-id pattern = jobs.DESK_DATED_RE in artifact_hub_core/jobs.py.
+const DESK_DATED_RE = /^the-desk-(?:\d{4}-\d{2}-\d{2}|(?:mon|tue|wed|thu|fri|sat|sun)-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\d{1,2})(?:-[a-z0-9]{4})?$/;
+export const isQuickReplyItem = (itemId) => DESK_DATED_RE.test(String(itemId || ""));
+export const QUICK_REPLIES = ["Go with rec", "Already done", "Not true any more", "Not now"];
+const QR_GUARD_MS = 2000, QR_UNDO_MS = 6000;
+
+// id: the page to open. With dctx ({did}) and no id: the deliverable's cover (or ?p=<page id>), with a page switcher.
+export function mountViewer(root, app, id, params, dctx) {
   const S = {
+    del: null, delSig: "", dn: 0,
     item: null, version: params.v ? parseInt(params.v, 10) || null : null, threads: [], jobs: new Map(), drafts: {},
     commentMode: false, commentTrusted: false, panelOpen: false, showResolved: false, selected: null, frameReady: false, lastY: 0, pendingScroll: null,
     positions: new Map(), presenting: false, errorMsg: null, errorDismissed: false, bust: 0, latestSeen: 0, alive: true,
@@ -37,6 +47,7 @@ export function mountViewer(root, app, id, params) {
   const shareBtn = h("button", { class: "tb-btn", type: "button", "data-act": "share", title: "Share" }, ic("share"), h("span", { class: "tb-label", text: "Share" }));
   const moreBtn = h("button", { class: "tb-btn icon-only", type: "button", "data-act": "more", "aria-label": "More actions", "aria-haspopup": "menu", html: icon("more") });
   const bar = h("header", { class: "vbar" }, backBtn, h("div", { class: "vt" }, nameBtn, subEl), h("div", { class: "tb" }, commentBtn, presentBtn, shareBtn, moreBtn));
+  const pagesBar = h("nav", { class: "pages-bar", "aria-label": "Pages in this artifact", hidden: true });
   const banners = h("div", { class: "banners" });
   const frame = h("iframe", { class: "frame", title: "Artifact", sandbox: "allow-scripts allow-popups allow-modals allow-forms allow-downloads", referrerpolicy: "no-referrer", allow: "fullscreen" });
   const loading = h("div", { class: "frame-loading", role: "status", "aria-label": "Loading" }, h("div", { class: "spinner" }));
@@ -49,7 +60,7 @@ export function mountViewer(root, app, id, params) {
   const stage = h("div", { class: "stage" }, frame, loading, pending, cbar, exitPresent);
   const panel = h("aside", { class: "panel", "aria-label": "Comments", hidden: true });
   const body = h("div", { class: "vbody" }, stage, panel);
-  const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, banners, body);
+  const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, pagesBar, banners, body);
   root.replaceChildren(view);
   view.classList.add("is-loading");
   loading.hidden = false;
@@ -60,6 +71,11 @@ export function mountViewer(root, app, id, params) {
   // ---------- load ----------
   async function load() {
     try {
+      if (dctx && !id) {
+        S.del = await api.deliverable(dctx.did);
+        S.delSig = delSig(S.del);
+        id = S.del.pages.some((p) => p.id === params.p) ? params.p : S.del.cover_id;
+      }
       S.item = await api.item(id);
     } catch (e) {
       if (!S.alive || e.status === 401) return;
@@ -76,6 +92,7 @@ export function mountViewer(root, app, id, params) {
     S.latestSeen = S.item.current_version;
     applyInstallMeta(S.item);
     paintBar();
+    if (!S.del && S.item.deliverable && S.item.deliverable.page_count > 1) refreshDel(); else paintPages();
     setFrame();
     api.comments(id).then((r) => { S.threads = r.threads || []; paintAll(); }).catch(() => {});
     if (params.install === "1") { history.replaceState(history.state, "", location.hash.replace(/[?&]install=1/, "").replace(/\?$/, "")); setTimeout(() => installSheet(ctxFor()), 400); }
@@ -99,12 +116,97 @@ export function mountViewer(root, app, id, params) {
   const bustDelay = () => (S.bust ? 350 : 0);
   on(frame, "load", () => { view.classList.remove("is-loading"); loading.hidden = true; clearTimeout(lt); });
 
+  // ---------- deliverable: page switcher ----------
+  const multi = () => !!(S.del && S.del.pages.length > 1);
+  const delSig = (d) => d.title + "|" + d.pinned + "|" + d.pages.map((p) => p.id + ":" + p.title + ":" + (p.is_cover ? 1 : 0)).join(",");
+  async function refreshDel() {
+    const did = (S.del && S.del.id) || (S.item && S.item.deliverable && S.item.deliverable.id);
+    if (!did) return;
+    try {
+      const d = await api.deliverable(did);
+      if (!S.alive) return;
+      const sig = delSig(d);
+      if (sig !== S.delSig || !S.del) { S.delSig = sig; S.del = d; paintBar(); paintPages(); }
+    } catch (_) { /* the page still works without its switcher */ }
+  }
+  const goPage = (pid) => { if (S.del && pid && pid !== id) app.navigate(deliverableHash(S.del.id, pid), true); };
+  const stepPage = (n) => { if (!multi()) return; const i = S.del.pages.findIndex((p) => p.id === id); const j = Math.max(0, Math.min(S.del.pages.length - 1, i + n)); if (j !== i) goPage(S.del.pages[j].id); };
+  function paintPages() {
+    const show = multi() && !S.min;
+    pagesBar.hidden = !show;
+    if (!show) { clear(pagesBar); return; }
+    const d = S.del;
+    const at = d.pages.findIndex((p) => p.id === id) + 1;
+    const more = h("button", { class: "icon-btn", type: "button", "data-act": "deliverable-menu", "aria-label": "Actions for this artifact", "aria-haspopup": "menu", html: icon("more") });
+    more.addEventListener("click", () => openDeliverableMenu(more, dctxFor()));
+    const count = h("span", { class: "page-count", "aria-live": "polite", text: (at || 1) + " of " + d.pages.length });
+    if (d.pages.length > PAGE_TABS_MAX) {
+      // many pages: previous / next buttons around a picker that lists every page, numbered, with its full title
+      const cur = d.pages[Math.max(0, at - 1)];
+      const prev = h("button", { class: "icon-btn page-step page-prev", type: "button", "aria-label": "Previous page", title: "Previous page (←)", disabled: at <= 1, html: icon("back") });
+      const next = h("button", { class: "icon-btn page-step page-next", type: "button", "aria-label": "Next page", title: "Next page (→)", disabled: at >= d.pages.length, html: icon("chevron") });
+      prev.addEventListener("click", () => stepPage(-1));
+      next.addEventListener("click", () => stepPage(1));
+      const pick = h("button", { class: "page-pick", type: "button", "aria-haspopup": "menu", "aria-expanded": "false", "data-act": "page-list", title: cur.title, "aria-label": "Page " + (at || 1) + " of " + d.pages.length + ": " + cur.title + ". Choose a page" },
+        h("span", { class: "page-tab-n", text: String(at || 1) }),
+        h("span", { class: "page-pick-title", text: cur.title }),
+        h("span", { class: "page-pick-caret", "aria-hidden": "true", text: "▾" }));
+      pick.addEventListener("click", () => openPageList(pick, d));
+      pagesBar.replaceChildren(prev, pick, next, count, more);
+      return;
+    }
+    const tabs = h("div", { class: "page-tabs", role: "tablist", "aria-label": "Pages of " + d.title }, d.pages.map((p, i) =>
+      h("button", { class: "page-tab", role: "tab", type: "button", "aria-selected": String(p.id === id), tabindex: p.id === id ? "0" : "-1", title: (i + 1) + ". " + p.title, data: { page: p.id }, onclick: () => goPage(p.id) },
+        h("span", { class: "page-tab-n", text: String(i + 1) }), p.is_cover ? h("span", { class: "cover-mark", text: "Cover" }) : null, h("span", { class: "page-tab-title", text: p.title }))));
+    tabs.addEventListener("keydown", (e) => {
+      const i = d.pages.findIndex((p) => p.id === id);
+      const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? d.pages.length - 1 : null;
+      if (to === null || to < 0 || to >= d.pages.length) return;
+      e.preventDefault(); e.stopPropagation();
+      goPage(d.pages[to].id);
+    });
+    pagesBar.replaceChildren(tabs, count, more);
+    const on = tabs.querySelector('[aria-selected="true"]');
+    if (on) { const l = on.offsetLeft - (tabs.clientWidth - on.offsetWidth) / 2; tabs.scrollLeft = Math.max(0, l); }
+  }
+  // The full page list (numbered, whole titles, current one marked); ↑/↓ move, Enter opens, Esc closes.
+  function openPageList(anchor, d) {
+    anchor.setAttribute("aria-expanded", "true");
+    openPopover(anchor, (pop, { close }) => {
+      pop.classList.add("menu");
+      d.pages.forEach((p, i) => pop.append(h("button", { class: "mi page-opt", role: "menuitem", type: "button", "aria-current": p.id === id ? "page" : null, data: { page: p.id }, onclick: () => { close(); goPage(p.id); } },
+        h("span", { class: "page-tab-n", text: String(i + 1) }), h("span", { class: "mi-label", text: p.title }), p.is_cover ? h("span", { class: "cover-mark", text: "Cover" }) : null, p.id === id ? ic("check") : null)));
+      const here = pop.querySelector('[aria-current="page"]');
+      if (here) setTimeout(() => { here.focus({ preventScroll: true }); here.scrollIntoView({ block: "nearest" }); }, 0);
+    }, {
+      className: "page-list-pop", role: "menu", focusFirst: false,
+      onClose: () => anchor.setAttribute("aria-expanded", "false"),
+      place: (pop, r) => {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const w = Math.min(560, vw - 16);
+        pop.style.width = w + "px";
+        pop.style.left = Math.round(Math.max(8, Math.min(r.left, vw - w - 8))) + "px";
+        pop.style.top = Math.round(r.bottom + 4) + "px";
+        pop.style.maxHeight = Math.max(160, vh - r.bottom - 16) + "px";
+      },
+    });
+  }
+  function dctxFor() {
+    return {
+      del: S.del, where: "viewer", navigate: app.navigate,
+      changed: (d) => { S.del = d; S.delSig = delSig(d); paintBar(); paintPages(); },
+      removed: () => app.navigate("#/", true),
+      restored: (d) => app.navigate(deliverableHash(d.id, id), true),
+      merged: (d) => app.navigate(deliverableHash(d.id, id), true),
+    };
+  }
+
   // ---------- bar + banners ----------
   function paintBar() {
     const it = S.item;
-    nameBtn.textContent = it.title;
+    nameBtn.textContent = multi() ? S.del.title : it.title;
     const v = S.version;
-    subEl.textContent = (v ? "Viewing v" + v + " of " + it.current_version : edited(it.updated_at) + " · v" + it.current_version);
+    subEl.textContent = (multi() ? it.title + " · " : "") + (v ? "Viewing v" + v + " of " + it.current_version : edited(it.updated_at) + " · v" + it.current_version);
     if (it.share) subEl.append(" · ", h("span", { class: "public-badge" }, ic("globe", 14), " Public"));
     const open = S.threads.filter((t) => t.status === "open").length || (S.threads.length ? 0 : it.open_comments || 0);
     const badge = commentBtn.querySelector(".tb-badge");
@@ -154,7 +256,7 @@ export function mountViewer(root, app, id, params) {
   // ---------- rename inline ----------
   function startRename() {
     if (!S.item) return;
-    const input = h("input", { class: "vt-edit", type: "text", value: S.item.title, maxlength: "120", "aria-label": "Title", enterkeyhint: "done" });
+    const input = h("input", { class: "vt-edit", type: "text", value: multi() ? S.del.title : S.item.title, maxlength: "200", "aria-label": "Title", enterkeyhint: "done" });
     nameBtn.replaceWith(input);
     input.focus(); input.select();
     let done = false;
@@ -162,7 +264,9 @@ export function mountViewer(root, app, id, params) {
       if (done) return; done = true;
       const t = input.value.trim();
       input.replaceWith(nameBtn);
-      if (save && t && t !== S.item.title) {
+      if (save && multi() && t && t !== S.del.title) {  // several pages: the title on the bar is the deliverable's
+        try { S.del = await api.patchDeliverable(S.del.id, { title: t }); S.delSig = delSig(S.del); paintBar(); paintPages(); toast("Renamed to " + short(S.del.title)); } catch (e) { toast(e.detail || "Couldn't rename."); }
+      } else if (save && !multi() && t && t !== S.item.title) {
         try { S.item = await api.patch(id, { title: t }); S.item.versions = S.item.versions; applyInstallMeta(S.item); paintBar(); toast("Renamed to " + short(S.item.title)); } catch (e) { toast(e.detail || "Couldn't rename."); }
       }
     };
@@ -190,6 +294,9 @@ export function mountViewer(root, app, id, params) {
         if (S.commentMode && S.commentTrusted && a) openComposer(a, cleanRect(d.rect));
         break;
       }
+      case "qrsend": // a Desk quick-reply button was tapped in the page (its bridge only sends this on a Desk page)
+        sendQuickReply(d);
+        break;
       case "pinclick":
         if (typeof d.tid === "string" && S.threads.some((t) => t.id === d.tid)) openThreads(d.tid, true);
         break;
@@ -216,6 +323,32 @@ export function mountViewer(root, app, id, params) {
         break;
     }
   });
+
+  // ---------- Desk quick replies ----------
+  // The page can't post (sandboxed, no network), so its bridge asks us. We only act on a dated, un-archived Desk page at
+  // the latest version, for one of the four fixed reply texts, anchored to one id'd row, once per row per 2 s.
+  const qrLast = new Map();
+  async function sendQuickReply(d) {
+    const text = typeof d.text === "string" ? d.text.trim() : "";
+    const a = cleanAnchor(d.anchor);
+    if (!S.item || S.item.archived || S.version || !isQuickReplyItem(id) || !QUICK_REPLIES.includes(text) || !a || !/^#[A-Za-z][\w-]*$/.test(a.selector)) return;
+    const now = Date.now();
+    if (qrLast.has(a.selector) && now - qrLast.get(a.selector) < QR_GUARD_MS) return; // double tap
+    qrLast.set(a.selector, now);
+    try {
+      const res = await api.addComment(id, { anchor: Object.assign({}, a, { version: S.item.current_version }), body: text, send_to_agent: false });
+      mergeThread(res.thread);
+      const tid = res.thread.id;
+      toast("Sent: " + text, { ms: QR_UNDO_MS, action: { label: "Undo", fn: async () => {
+        try {
+          await api.deleteThread(id, tid);
+          S.threads = S.threads.filter((t) => t.id !== tid); paintAll();
+          qrLast.delete(a.selector);
+          toast("Undone");
+        } catch (e) { toast(e.status === 409 ? "Hermes already has that answer, so it can't be undone." : (e.detail || "Couldn't undo.")); }
+      } } });
+    } catch (e) { qrLast.delete(a.selector); toast(e.detail || "Couldn't send that."); }
+  }
 
   // Pin numbers count the open threads in the order they were made (1..N), then any resolved ones, so the numbers on
   // the page and in the panel always add up to what you can see.
@@ -600,6 +733,7 @@ export function mountViewer(root, app, id, params) {
       if (p.current_version !== S.latestSeen) {
         const was = S.latestSeen; S.latestSeen = p.current_version;
         S.item = await api.item(id);
+        if (S.del) refreshDel();
         if (!S.version) { setFrame(true); toast("Updated to v" + p.current_version); }
         else toast("A newer version (v" + p.current_version + ") is available");
         paintBar();
@@ -611,6 +745,7 @@ export function mountViewer(root, app, id, params) {
         paintBar();
       }
       S.sig = sig;
+      if (S.del && ++S.dn % 5 === 0) refreshDel();
       if (jobsChanged && S.panelEl) renderPanel();
       subEl.textContent = S.version ? "Viewing v" + S.version + " of " + S.item.current_version : edited(S.item.updated_at) + " · v" + S.item.current_version;
     } catch (_) { /* transient: next tick retries */ } finally { ticking = false; }
@@ -622,10 +757,11 @@ export function mountViewer(root, app, id, params) {
     return {
       item: S.item, where: "viewer", version: S.version,
       navigate: app.navigate,
-      changed: (it) => { S.item = Object.assign({}, S.item, it); applyInstallMeta(S.item); paintBar(); },
+      changed: (it) => { S.item = Object.assign({}, S.item, it); applyInstallMeta(S.item); paintBar(); if (S.del) refreshDel(); },
       refresh: () => { tick(true); S.latestSeen = S.item.current_version; setFrame(true); refreshThreads(); toast("Refreshed"); },
-      rename: startRename,
-      removed: () => app.navigate("#/", true),
+      rename: multi() ? undefined : startRename,   // several pages: the bar's title is the deliverable's, so a page renames in a sheet
+      moved: (d) => app.navigate(deliverableHash(d.id, id), true),
+      removed: () => app.navigate(multi() ? deliverableHash(S.del.id) : "#/", true),
       restoredTo: () => app.navigate("#/a/" + encodeURIComponent(id), true),
     };
   }
@@ -660,6 +796,7 @@ export function mountViewer(root, app, id, params) {
     const t = e.target;
     if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
     if (document.querySelector(".sheet")) return;
+    if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && multi() && !S.commentMode && !S.presenting && !e.shiftKey && !(t && t.closest && t.closest(".page-tabs"))) { e.preventDefault(); stepPage(e.key === "ArrowRight" ? 1 : -1); return; }
     if (e.key === "c" && !S.version && S.item) { e.preventDefault(); setCommentMode(!S.commentMode, false, e.isTrusted); }
     else if (e.key === "p" && S.item) { e.preventDefault(); present(!S.presenting); }
   });

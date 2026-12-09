@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import htmlscan, paths
+from .deliverables import DeliverableMixin
 from .paths import Refused
 
 MAX_VERSIONS = 200
@@ -93,15 +94,25 @@ def layout_of(html: bytes) -> str:
     return "deck" if htmlscan.has_slide_class(html[:2 * 1024 * 1024].decode("latin-1")) else "page"
 
 
+_TITLE_COMMENT = re.compile(r"<!--\s*title\s*:\s*(.{1,200}?)\s*-->", re.I | re.S)
+
+
 def extract_title(html: bytes, fallback: str) -> str:
+    """The page's own name: <title>, an author's ``<!--title: …-->`` marker (page fragments carry one), then <h1>, then <h2>;
+    the fallback (a filename) only when the page says nothing."""
+    import html as _h
     text = html[:200_000].decode("utf-8", "replace")
-    for tag in ("title", "h1"):
+    found = {}
+    for tag in ("title", "h1", "h2"):
         t = htmlscan.element_text(text, tag)
-        if t is not None:
-            t = re.sub(r"\s+", " ", t).strip()
-            if t:
-                import html as _h
-                return _h.unescape(t)[:MAX_TITLE]
+        t = re.sub(r"\s+", " ", t).strip() if t is not None else ""
+        if t:
+            found[tag] = t
+    m = _TITLE_COMMENT.search(text)
+    marker = re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+    for t in (found.get("title"), marker, found.get("h1"), found.get("h2")):
+        if t:
+            return _h.unescape(t)[:MAX_TITLE]
     return fallback[:MAX_TITLE]
 
 
@@ -124,7 +135,7 @@ def normalize_author(author):
     return "hermes" if author == "hermes" else "owner"
 
 
-class Store:
+class Store(DeliverableMixin):
     def __init__(self, root: Path | str | None = None):
         self.root = Path(root) if root else paths.store_root()
         self.items_dir = self.root / "items"
@@ -286,6 +297,7 @@ class Store:
             "source_path": meta.get("source_path"), "owned": bool(meta.get("owned")),
             "versions": [{"n": v["n"], "ts": v["ts"], "by": v.get("by"), "note": v.get("note")} for v in self.versions(meta["id"])],
             "origin": meta.get("origin"), "thumb": meta.get("thumb") or {"version": None, "custom": False},
+            "deliverable": self.deliverable_ref(meta["id"]),
         })
         return d
 
@@ -302,7 +314,8 @@ class Store:
                 continue
             out.append(m)
         out.sort(key=lambda m: m.get("updated_at", ""), reverse=True)
-        return [self.summary(m) for m in out]
+        owner = self.item_ids_with_deliverable()
+        return [dict(self.summary(m), deliverable_id=owner.get(m["id"])) for m in out]
 
     # ---------- publish / refresh ----------
     def find_by_source(self, real: Path) -> dict | None:
@@ -312,7 +325,10 @@ class Store:
                 return m
         return None
 
-    def publish(self, path: str, title: str | None = None, project: str | None = None, origin: dict | None = None) -> tuple[dict, bool]:
+    def publish(self, path: str, title: str | None = None, project: str | None = None, origin: dict | None = None,
+                deliverable: str | None = None, cover: bool | None = None) -> tuple[dict, bool]:
+        """Publish (or refresh) one HTML file as a page. A new page is also placed in a deliverable (see
+        ``DeliverableMixin.place_new_page``); a page that already exists only gets a new version and never moves."""
         real = paths.check_source_path(path)
         try:
             data, st = paths.read_regular(real)
@@ -322,6 +338,8 @@ class Store:
         project = self._clean_project(project)
         with _LOCK:
             existing = self.find_by_source(real)
+            if not existing and paths.is_job_scratch(real):
+                raise Refused("scratch_path", "files under the comment-job work folders are scratch copies, never published", 400)
             if existing:
                 if origin and not existing.get("origin"):
                     existing["origin"] = origin
@@ -347,6 +365,7 @@ class Store:
             write_json(self.items_dir / item_id / "comments.json", {"threads": []})
             self._save(meta, touch=False)
             self.event(item_id, "published", f"Published {final_title}", version=1)
+            self.place_new_page(meta, real, deliverable, cover)
             self._after_version(meta)
             return meta, True
 
@@ -413,7 +432,7 @@ class Store:
                 pass
 
     # ---------- mutations ----------
-    def patch(self, item_id: str, body: dict) -> dict:
+    def patch(self, item_id: str, body: dict, mirror: bool = True) -> dict:
         with _LOCK:
             meta = self.meta(item_id)
             if "title" in body:
@@ -436,7 +455,11 @@ class Store:
                 if p != meta.get("project"):
                     meta["project"] = p
                     self.event(item_id, "moved", f"Moved to {p}" if p else "Removed from project")
-            return self._save(meta)
+            saved = self._save(meta)
+            keys = [k for k in ("pinned", "archived", "project") if k in body]
+            if mirror and keys:
+                self.mirror_from_item(item_id, keys)
+            return saved
 
     def restore(self, item_id: str, n) -> dict:
         try:
@@ -586,6 +609,28 @@ class Store:
                 t["status"] = status
                 self._save_comments(item_id, c)
                 self.event(item_id, "resolved" if status == "resolved" else "reopened", f"Thread {status}", thread_id=tid)
+            return t
+
+    def delete_thread(self, item_id: str, tid: str) -> dict:
+        """Undo of a quick reply: remove a thread that is still exactly one owner message nobody has answered.
+        Refused (409) once the thread has a second message, any Hermes message (author or ``Hermes:`` body, the same
+        test the Desk gate uses), or a job. Returns the removed thread."""
+        with _LOCK:
+            c = self.comments(item_id)
+            t = self._thread(c, tid)
+            msgs = t.get("messages") or []
+            hermes = any(m.get("author") == "hermes" or str(m.get("body") or "").lstrip().startswith("Hermes:") for m in msgs)
+            if hermes or len(msgs) != 1 or msgs[0].get("author") != "owner":
+                raise Refused("not_undoable", "Hermes has already answered this, or it has more than one message", 409)
+            try:
+                for p in self.jobs_dir(item_id).glob("j_*.json"):
+                    if (read_json(p, {}) or {}).get("thread_id") == tid:
+                        raise Refused("not_undoable", "a request for this thread has already started", 409)
+            except OSError:
+                pass
+            c["threads"] = [x for x in c["threads"] if x.get("id") != tid]
+            self._save_comments(item_id, c)
+            self.event(item_id, "comment_deleted", "Undid: " + str(msgs[0].get("body") or "")[:100], thread_id=tid)
             return t
 
     # ---------- jobs ----------

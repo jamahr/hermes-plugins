@@ -452,3 +452,33 @@ html.has-cbar #toast.at-bottom { bottom: calc(88px + env(safe-area-inset-bottom)
 /* the anchor text of the open thread, quoted at the top of its body */
 .thread-quote { border-left: 2px solid var(--line-strong); padding-left: 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .thead-line { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- deliverables (0.4.0): stacked-page cards, page switcher ---------- */
+.card.multi .card-thumb { box-shadow: 5px 5px 0 -1px var(--sunk), 5px 5px 0 0 var(--line-strong), 10px 10px 0 -1px var(--sunk), 10px 10px 0 0 var(--line); margin: 0 10px 10px 0; }
+.card.multi:hover .card-thumb { box-shadow: 5px 5px 0 -1px var(--sunk), 5px 5px 0 0 var(--line-strong), 10px 10px 0 -1px var(--sunk), 10px 10px 0 0 var(--line), 0 12px 28px rgba(30, 20, 10, 0.12); }
+.kind.kind-pages { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.card-match { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-title { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.row-sub { display: block; }
+.sheet-pick .field { margin-bottom: 8px; }
+.pages-bar { display: flex; align-items: center; gap: 4px; flex: none; padding: 4px 8px 4px max(8px, env(safe-area-inset-left)); background: var(--bg); border-bottom: 1px solid var(--line); z-index: 9; }
+.page-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding: 2px 0; }
+.page-tab { flex: none; max-width: 240px; height: 34px; padding: 0 12px; border-radius: 17px; font-size: 13.5px; font-weight: 600; color: var(--text-2); border: 1px solid var(--line-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 6px; }
+.page-tab:hover { background: var(--hover); }
+.page-tab[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: transparent; }
+.page-tab .cover-mark { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.75; }
+.page-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.page-tab-n, .page-opt .page-tab-n { flex: none; min-width: 1.6em; text-align: center; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; opacity: 0.7; }
+.page-pick { flex: 1; min-width: 0; height: 40px; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line-strong); border-radius: 10px; font-size: 14px; font-weight: 600; text-align: left; }
+.page-pick:hover { background: var(--hover); }
+.page-pick-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-pick-caret { flex: none; color: var(--text-3); }
+.page-step:disabled { opacity: 0.35; }
+.page-list-pop { padding: 6px; overflow-y: auto; }
+.page-opt { height: auto; min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
+.page-opt .mi-label { white-space: normal; overflow-wrap: anywhere; }
+.page-opt[aria-current="page"] { background: var(--hover); font-weight: 600; }
+.page-opt .cover-mark { flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.page-count { flex: none; font-size: 12.5px; color: var(--text-2); padding: 0 4px; }
+.viewer.presenting .pages-bar, .viewer.min .pages-bar { display: none; }
+@media (max-width: 639px) { .page-tab { height: 40px; } .page-count { display: none; } }

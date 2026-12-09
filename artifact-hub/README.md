@@ -4,7 +4,7 @@ A dashboard and desktop home for published HTML artifacts and Hermes Spaces. Art
 
 ## Mac desktop app
 
-The plugin installs straight from this repository. It adds one row to the left sidebar (right after Messaging), named **Artifacts** in the redesigned (Portal) shell and **Artifact Hub** in the classic shell. The row opens a page listing your pinned and recent pages and decks and your Spaces. Clicking a Space opens it in the Spaces page, so Ask and Approve work there. Press ⌘K and run *Open Artifacts* (Portal) or *Open Artifact Hub* (classic) to reach it from anywhere. There is no sidebar tab: the SESSIONS | BOTS | tab slot is left free for another plugin. Why the name depends on the shell: Hermes Desktop 1.0.0's Portal shell renamed its own built-in Artifacts page to *Library*, so the plugin takes *Artifacts* there; the classic shell still has a core *Artifacts* row, so the plugin row is *Artifact Hub* there to avoid two rows with the same name. The label follows `<html data-shell>` and updates if you switch shells. (Earlier versions called this row *Library*; searching *library* in ⌘K still finds it.)
+The plugin installs straight from this repository. It adds one row to the left sidebar (right after Messaging), named **Artifacts** in the redesigned (Portal) shell and **Artifact Hub** in the classic shell. The row opens a page listing your pinned and recent artifacts (one card per deliverable, with its pages inside) and your Spaces. Clicking a Space opens it in the Spaces page, so Ask and Approve work there. Press ⌘K and run *Open Artifacts* (Portal) or *Open Artifact Hub* (classic) to reach it from anywhere. There is no sidebar tab: the SESSIONS | BOTS | tab slot is left free for another plugin. Why the name depends on the shell: Hermes Desktop 1.0.0's Portal shell renamed its own built-in Artifacts page to *Library*, so the plugin takes *Artifacts* there; the classic shell still has a core *Artifacts* row, so the plugin row is *Artifact Hub* there to avoid two rows with the same name. The label follows `<html data-shell>` and updates if you switch shells. (Earlier versions called this row *Library*; searching *library* in ⌘K still finds it.)
 
 1. In Hermes Desktop, connect to the intended remote backend and open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/artifact-hub` (equivalently `https://github.com/jamahr/hermes-plugins#artifact-hub`). The final segment after the repository is the subdirectory; there is no separate subdirectory field.
@@ -32,6 +32,16 @@ With a remote backend, the app's Update button in Capabilities → Plugins refre
 
 Upgrading from 0.2.1 removes the ARTIFACTS sidebar tab and adds the Artifacts row. Upgrading from 0.2.x renames that row from *Library* to *Artifacts* (Portal shell) or *Artifact Hub* (classic shell); see CHANGELOG.md.
 
+## Deliverables
+
+The Artifacts page shows one entry per **deliverable**: the thing you asked for, with its HTML pages inside. A deck is usually one page; a walkthrough or a design study (a deck plus route pages) is one deliverable with several. Open one and you land on its cover, with a switcher for the other pages (tabs up to 6 pages; past that previous/next buttons and a numbered list of every page; arrow keys step through them either way). Every page keeps its own link, versions, comments and share link, so nothing that pointed at a page breaks.
+
+- **Grouping is automatic.** Pages written in one session and one project folder within 24 hours join one deliverable. An agent can say exactly what belongs together with `artifact_publish(path, deliverable="Title", cover=true)`. The title is the cover page's `<title>`; the cover is the page named deck, index, walkthrough, cover or main, else the first.
+- **Page menu:** *Move to…* (another deliverable), *Split out* (into its own deliverable), *Set as cover*. **Deliverable menu:** Rename, Pin, Merge into…, Archive. Search finds a deliverable by any of its page titles.
+- **Old stores** need no migration to be read: each page shows as its own deliverable until you change something.
+- **API:** `GET /deliverables`, `GET|PATCH /deliverables/<id>`, `POST /deliverables/<id>/merge`, `POST /items/<id>/move`; the item endpoints are unchanged.
+- Pages written under the comment-job work folders (`<store>/tmp/job-*`) are scratch copies and are never published.
+
 ## Limits
 
 Prototype, not independently security audited. Desktop documents use sandboxed frames, and comments open in the web viewer. Relative assets that exceed the inline limit may not display. The dashboard authenticates plugin API routes; do not expose them outside its authenticated mount. Configure the public base URL for your installation before sharing links.
@@ -46,6 +56,10 @@ PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/spaces
 PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/security
 ```
 
-Desktop half: `node tests/desktop/home.cjs`, `node tests/desktop/nav.cjs`, and `node tests/desktop/bigdoc.cjs` (a 3 MB page renders in headless Chromium through the SDK's real `SandboxedFrame`; it needs the Hermes desktop source and its `node_modules`, see the file header). Chromium refuses a `data:` URL over 2 MiB, so a large page loads a small shell and the desktop sends it the document over `postMessage`.
+Desktop half: `node tests/desktop/home.cjs`, `node tests/desktop/nav.cjs`, `node tests/desktop/deliverables.cjs`, and `node tests/desktop/bigdoc.cjs` (a 3 MB page renders in headless Chromium through the SDK's real `SandboxedFrame`; it needs the Hermes desktop source and its `node_modules`, see the file header). Chromium refuses a `data:` URL over 2 MiB, so a large page loads a small shell and the desktop sends it the document over `postMessage`.
+
+The web viewer journeys (`tests/webapp/journeys.cjs`, run through `tests/webapp/run_real.sh`) include the deliverable grid, the page switcher and the Move to / Split out / Set as cover menus. `tests/test_deliverables.py` covers grouping, scratch exclusion, move/split/merge, legacy stores and the migration.
+
+Real-browser phone tests (mobile-emulated headless Chromium over CDP, `websockets` + a Playwright Chromium in `~/.cache/ms-playwright`): `python3 tests/bridge_touch_smoke.py` (touch picks in comment mode, plus the Desk quick-reply buttons at bridge level) and `python3 tests/quick_reply_e2e.py` (the real viewer: tap a quick-reply button, one anchored comment, toast with Undo, Undo deletes it). Pass `--bridge PATH` to either to prove it fails on another `bridge.js`.
 
 The browser-driven tests skip themselves unless their tools are present. Optional environment variables: `NODE_BIN` (node binary, default `node` on `PATH`), `NODE_PATH` (a `node_modules` folder containing `playwright`), `CHROME_BIN` (a Chromium binary, default Playwright's own) and `ARTIFACT_HUB_TEST_SPACES_API` (path of a hermes-spaces `dashboard/plugin_api.py`; needed by the Spaces harness and the security browser test). Spaces tests use the synthetic Space in `tests/fixtures/sample-space`.
