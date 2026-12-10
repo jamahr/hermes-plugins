@@ -370,7 +370,7 @@ def get_comments(r):
 
 
 def _maybe_job(s, item_id: str, tid: str, send: bool):
-    if send and jobs.routed_to_desk(item_id):
+    if send and jobs.routed_to_desk(item_id, s.meta(item_id)):
         return None  # Desk artifact: the Desk heartbeat reads the thread; no generic edit job
     return jobs.start(s, item_id, tid) if send else None
 
@@ -406,7 +406,7 @@ def patch_thread(r):
 def delete_thread(r):
     """Undo of a Desk quick reply. Desk items only; only while the thread is one unanswered owner message."""
     iid = r.p["item_id"]
-    if not jobs.routed_to_desk(iid):
+    if not jobs.routed_to_desk(iid, S().meta(iid)):
         raise Refused("not_allowed", "only Desk quick replies can be undone", 403)
     S().refresh(iid)
     return {"deleted": S().delete_thread(iid, r.p["tid"])["id"]}

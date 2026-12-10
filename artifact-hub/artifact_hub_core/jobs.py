@@ -242,24 +242,24 @@ def _tmp_base() -> Path:
     return d
 
 
-DESK_ROUTED_PREFIXES = ("the-desk-",)
-
-
-def routed_to_desk(item_id: str) -> bool:
-    """Desk artifacts are a private thread read by a separate heartbeat: comments on one are answers there and never
-    start the generic page-edit job."""
-    return str(item_id).startswith(DESK_ROUTED_PREFIXES)
-
-
-# Dated Desk pages (quick-reply buttons). Same pattern as DESK_ID_RE in ~/.hermes/scripts/coo_desk_comments.py, which the
+# Dated Desk pages. Same rule as DESK_ID_RE / is_desk_id / is_desk_item in ~/.hermes/scripts/coo_desk_comments.py, which the
 # Desk heartbeat gate uses to decide what a Desk item is: the-desk-tue-dec-8-n5vz, the-desk-2026-12-05-ikzc. A bare
-# the-desk- prefix is not enough (the design prototype the-desk-route-a-... is not a Desk page).
+# the-desk- prefix is not enough (the design prototype the-desk-route-a-... is not a Desk page, and its comments must
+# reach the generic page-edit job).
 DESK_DATED_RE = re.compile(r"the-desk-(?:\d{4}-\d{2}-\d{2}|(?:mon|tue|wed|thu|fri|sat|sun)-"
                            r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\d{1,2})(?:-[a-z0-9]{4})?")
+DESK_SOURCE_RE = re.compile(r"the-desk-\d{4}-\d{2}-\d{2}\.html$")
 
 
 def is_dated_desk(item_id: str) -> bool:
     return bool(DESK_DATED_RE.fullmatch(str(item_id or "")))
+
+
+def routed_to_desk(item_id: str, meta: dict | None = None) -> bool:
+    """Dated Desk pages are a private thread read by a separate heartbeat: comments on one are answers there and never
+    start the generic page-edit job. Anything else, even a title that starts 'The Desk', is an ordinary page.
+    Like the COO side, a page published from the-desk-YYYY-MM-DD.html also counts (pass its meta)."""
+    return is_dated_desk(item_id) or bool(DESK_SOURCE_RE.search(str((meta or {}).get("source_path") or "")))
 
 
 def quick_reply_ready(item_id: str, meta: dict | None = None) -> bool:
