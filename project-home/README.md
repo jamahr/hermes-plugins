@@ -21,7 +21,7 @@ Connect Hermes Desktop to your backend and select the intended profile.
 
 1. Open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/project-home` (equivalently `https://github.com/jamahr/hermes-plugins#project-home`). The final segment after the repository is the subdirectory; there is no separate subdirectory field. Choose **Review repository**.
-3. Select **Desktop UI**. If the backend is already installed, uncheck **Agent plugin**.
+3. Open **Advanced**. In Hermes Desktop 1.0.0 the dialog lists **Agent plugin** and **Desktop UI** under "This package includes" and installs both; there is no checkbox to leave one out. If either half is already installed, turn on **Force reinstall (replace if already installed)**; that replaces the server copy with this version too.
 4. Install, then enable **Project Home** in the Desktop UI column if it is off.
 5. Click **Projects** in the sidebar.
 
@@ -31,7 +31,7 @@ For a fresh backend, also select the Agent plugin target and enable it for the i
 
 On the server you can instead copy this folder into `~/.hermes/plugins/project-home` and run `hermes plugins enable project-home`.
 
-Tested against Hermes Desktop renderer v0.22.7. Uses the current SDK's `host.openSession`, `host.sessions.pin`, `useGatewayActivationEpoch`, and plugin REST transport; older versions may require an update.
+Tested against Hermes Desktop renderer v0.22.7, and checked on Hermes Desktop v1.0.0 in both the Portal and classic shells (Projects row, board, New project, project page, composer project picker). Uses the current SDK's `host.openSession`, `host.sessions.pin`, `useGatewayActivationEpoch`, and plugin REST transport; older versions may require an update.
 
 ## Updating
 

@@ -25,7 +25,8 @@ window.space.ready();
 </script></body></html>`;
 const ready = () => {
   const m = document.getElementById('marker');
-  return m ? { size: Number(document.getElementById('size').textContent), jobs: document.getElementById('jobs').textContent, bridge: typeof window.space?.ask === 'function' } : null;
+  // Wait for the host's jobs message too: openSpace samples as soon as this returns, and the message lands a moment after the document loads (the assertions below read it).
+  return m && document.getElementById('jobs').textContent ? { size: Number(document.getElementById('size').textContent), jobs: document.getElementById('jobs').textContent, bridge: typeof window.space?.ask === 'function' } : null;
 };
 const fixture = padBytes => ({
   space: { id: 'fixture', title: 'Fixture', bot: 'fixture-bot' },

@@ -54,11 +54,10 @@ After updating, restart the process hosting the Python router (the dashboard ser
 
 1. Open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/hermes-spaces` (equivalently `https://github.com/jamahr/hermes-plugins#hermes-spaces`). The final segment is the subdirectory; there is no separate subdirectory field. Choose **Review repository**.
-3. Select **Desktop UI**. If the backend already has the plugin, leave **Agent plugin** unselected so the server copy is not replaced.
-4. To replace an older Desktop copy, open **Advanced** and turn on **Force reinstall (replace if already installed)**.
+3. Open **Advanced**. In Hermes Desktop 1.0.0 the dialog lists **Agent plugin** and **Desktop UI** under "This package includes" and installs both; there is no checkbox to leave one out. If either half is already installed, turn on **Force reinstall (replace if already installed)**; that replaces the server copy with this version too.
 5. Choose **Install**, then restart the app. Switch on **Spaces** in the Desktop UI column if it is off. The desktop half is opt-in.
 
-Requires Hermes ≥ 0.21.5. Tested against renderer/backend v0.23.1.
+Requires Hermes ≥ 0.21.5. Tested against renderer/backend v0.23.1, and checked on Hermes Desktop v1.0.0 in both the Portal and classic shells (the Spaces page, a space's sandboxed view with its data and the host-to-view bridge, and the Ask panel's hand-off all load without errors). The Portal sidebar shows a Spaces row only when it is turned on; open Spaces any time from the command palette (Open Spaces).
 
 ## Tests
 

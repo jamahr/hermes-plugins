@@ -61,7 +61,8 @@ createRoot(document.getElementById('root')).render(h(QueryClientProvider, {clien
       resolveDir: path.join(__dirname, '..'),
     },
     nodePaths: [DEPS], bundle: true, write: false, platform: 'browser', jsx: 'automatic',
-    alias: { '@': DESKTOP_SRC }, loader: { '.tsx': 'tsx', '.ts': 'ts' },
+    // '.css': 'empty' — Hermes Desktop 1.0.0's SandboxedFrame pulls in pixel-icon.tsx, which imports a stylesheet; esbuild has no loader for it here.
+    alias: { '@': DESKTOP_SRC }, loader: { '.tsx': 'tsx', '.ts': 'ts', '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'error',
     plugins: [{ name: 'sdk-harness', setup(b) {
       b.onResolve({ filter: /^(spaces-plugin|@hermes\/plugin-sdk)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
