@@ -1453,10 +1453,14 @@ class Focus {
 // is the one place the plugin reaches into the host's DOM: it watches for that Radix menu opening and adds one submenu item.
 // It fails closed (nothing is added) when anything it relies on is missing or ambiguous, and it never throws into the host.
 // What it relies on, all of it checked on every opening:
-//   * the menu is a role=menu in the body's portal (or the browser-hosted Desktop's portal host under <body>) whose aria-label is the host's own "Session actions" string (read from the row's ⋯ button);
+//   * the menu is a role=menu in the body's portal (or the browser-hosted Desktop's portal host under <body>) whose aria-label is the host's own
+//     session-menu string: read from the row's own ⋯ button (its aria-label is that string, or "<string>: <title>" in the Portal shell), which
+//     the host translates and words per shell ("Session actions" in the classic shell, "Chat actions" in the Portal shell of 1.0.0);
 //   * the row it was opened on carries the plugin's hidden marker (data-hf-sid, rendered through the sessionRow.trailing slot, which
 //     hands the plugin the row's durable session id), and exactly one such row is open;
-//   * the menu has a submenu item ("Appearance") and a plain item to copy the look from.
+//   * the menu has a submenu item (the first one: "Appearance") and a plain item to copy the look from; without a submenu item the new item
+//     goes at the end of the identity group (before the menu's second separator). Icons are <i> (classic) or <svg> (Portal pixel icons).
+// Whenever a menu that looks like a session menu is NOT touched, one console.debug line says why and <html data-hf-menu-miss> carries the reason.
 // The submenu panel lives inside the host's menu element, so Radix treats clicks and focus in it as inside its own menu.
 const RM_CHOICES = [['now', 'Now'], ['waiting', 'Waiting\u2026'], ['snoozed', 'Snoozed\u2026'], ['backlog', 'Backlog\u2026']]
 // the board's own scope, or null when it is not fully known (an unknown scope never admits anything)
@@ -1473,7 +1477,7 @@ class RowMenu {
     // the browser-hosted Desktop portals every Radix menu into a persistent host div under <body> instead of <body> itself
     document.querySelectorAll('body > [data-browser-portal-host]').forEach(h => this.mo.observe(h, { childList: true }))
   }
-  stop() { if (this.mo) { this.mo.disconnect(); this.mo = null } this.teardown() }
+  stop() { if (this.mo) { this.mo.disconnect(); this.mo = null } this.teardown(); this.clearMiss() }
   restart() { this.stop(); if (!this.en.dead) this.start() } // a scope change: everything injected in the old scope goes, and the watch starts over
   onMut(recs) {
     try {
@@ -1484,6 +1488,22 @@ class RowMenu {
     } catch (_) { this.teardown() }
   }
   menuLabel() { const k = document.querySelector('[data-session-actions]'), l = k && k.getAttribute('aria-label'); return l && l.trim() ? l.trim() : 'Session actions' }
+  // The menu's aria-label is the host's own string for "session menu". It is accepted when the opener row's own menu button says so (that
+  // button's aria-label is the string, or "<string>: <title>"), when a row button of the classic shell does, or when it is one of the two
+  // strings the Desktop is known to use. Anything else (a tab menu, a project menu) is not ours.
+  labelOk(menu, row) {
+    const l = (menu.getAttribute('aria-label') || '').trim(); if (!l) return false
+    if (l === this.menuLabel() || l === 'Session actions' || l === 'Chat actions') return true
+    return !!row && Array.from(row.querySelectorAll('[aria-haspopup="menu"][aria-label],[data-session-actions][aria-label]')).some(b => { const a = (b.getAttribute('aria-label') || '').trim(); return a === l || a.startsWith(l + ': ') })
+  }
+  // Silent failure made visible: one debug line and a reason on <html>; nothing user-facing. Cleared by the next injection and on stop().
+  miss(reason, detail) {
+    try {
+      document.documentElement.setAttribute('data-hf-menu-miss', reason)
+      console.debug('[hermes-focus] session menu not extended: ' + reason + (detail ? ' (' + detail + ')' : ''))
+    } catch (_) { /* nothing to report to */ }
+  }
+  clearMiss() { try { document.documentElement.removeAttribute('data-hf-menu-miss') } catch (_) { /* nothing to clear */ } }
   eligible() {
     const en = this.en
     if (en.dead || !SUPPORTED) return false
@@ -1497,20 +1517,27 @@ class RowMenu {
       if (this.cur) { if (this.cur.menu.isConnected) return; this.teardown() }
       const menu = node.matches('[role=menu]') ? node : node.querySelector('[role=menu]')
       if (!menu) { if (tries < 3 && node.hasAttribute('data-radix-popper-content-wrapper')) requestAnimationFrame(() => { if (node.isConnected) this.consider(node, tries + 1) }); return }
-      if (menu.hasAttribute('data-hf-rm') || menu.getAttribute('aria-label') !== this.menuLabel() || !this.eligible()) return
-      const row = this.openerRow(); if (!row) return
-      const ids = new Set(Array.from(row.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))); if (ids.size !== 1) return
-      const id = Array.from(ids)[0]; if (!id) return
-      const own = this.ownerOf(row, id); if (own.kind === 'unknown') return
+      if (menu.hasAttribute('data-hf-rm') || menu.hasAttribute('aria-labelledby') || /sub-content/.test(menu.getAttribute('data-slot') || '')) return // ours already, or a submenu of the host's menu
+      const row = this.openerRow()
+      // is this a session menu at all? (an open marked row, or the host's session-menu label); other menus are none of our business and stay silent
+      const marked = document.querySelectorAll('[data-hermes-context-menu-trigger][data-state="open"] [data-hf-sid]').length
+      if (!row && !marked && !this.labelOk(menu, null)) return
+      const label = menu.getAttribute('aria-label') || ''
+      if (!row) return this.miss(marked ? 'no-single-open-row' : 'no-marked-row', label)
+      if (!this.labelOk(menu, row)) return this.miss('label-mismatch', label)
+      if (!this.eligible()) return this.miss('not-ready')
+      const ids = new Set(Array.from(row.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))); if (ids.size !== 1) return this.miss('row-marker')
+      const id = Array.from(ids)[0]; if (!id) return this.miss('row-marker')
+      const own = this.ownerOf(row, id); if (own.kind === 'unknown') return this.miss('owner-unknown')
       this.inject(menu, row, id, own)
-    } catch (_) { this.teardown() }
+    } catch (e) { this.teardown(); this.miss('error', e && e.message) }
   }
   // The row the open menu belongs to: the one open context-menu trigger (or ⋯ button) that carries the plugin's marker. Tab-strip
   // and other menus have no marker, so they are never touched.
   openerRow() {
     const c = new Set(), one = t => !!t && new Set(Array.from(t.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))).size === 1 // a row, not a zone that holds many rows
     document.querySelectorAll('[data-hermes-context-menu-trigger][data-state="open"]').forEach(t => { if (one(t)) c.add(t) })
-    document.querySelectorAll('[data-session-actions][data-state="open"]').forEach(b => { const t = b.closest('[data-hermes-context-menu-trigger]'); if (one(t)) c.add(t) })
+    document.querySelectorAll('[data-session-actions][data-state="open"],[aria-haspopup="menu"][data-state="open"]').forEach(b => { const t = b.closest('[data-hermes-context-menu-trigger]'); if (one(t)) c.add(t) }) // the row's ⋯ button (classic: data-session-actions; Portal: a plain menu button)
     return c.size === 1 ? Array.from(c)[0] : null
   }
   // Who owns the chat on this row, judged against the board the pane is on: ok | foreign | unknown (unknown adds nothing).
@@ -1532,21 +1559,32 @@ class RowMenu {
     return { kind: 'ok' }
   }
   inject(menu, row, id, own) {
-    const kids = Array.from(menu.children)
-    const after = kids.find(c => c.getAttribute('role') === 'menuitem' && c.getAttribute('aria-haspopup') === 'menu')
-    const tpl = kids.find(c => c.getAttribute('role') === 'menuitem' && !c.hasAttribute('aria-haspopup') && !c.hasAttribute('data-disabled') && c.getAttribute('data-variant') !== 'destructive' && c.querySelector('span') && c.querySelector('i'))
-    const sep = kids.find(c => c.getAttribute('role') === 'separator')
-    if (!after || !tpl) return
-    const trig = after.cloneNode(true)
-    const spans = trig.querySelectorAll(':scope > span'), icons = trig.querySelectorAll(':scope > i')
-    if (spans.length !== 1 || icons.length < 2) return // the host changed its submenu item: add nothing
+    const kids = Array.from(menu.children), isI = c => c.getAttribute('role') === 'menuitem'
+    const glyphs = el => Array.from(el.children).filter(c => c.tagName === 'I' || c.tagName.toLowerCase() === 'svg') // classic: <i class=codicon>; Portal: pixel <svg class=codicon>
+    const seps = kids.filter(c => c.getAttribute('role') === 'separator'), sep = seps[0]
+    // the submenu item that sits in the identity group (before the host's second separator): "Appearance". A later submenu ("Move to project") is not it.
+    const sub = kids.slice(0, seps.length >= 2 ? kids.indexOf(seps[1]) : kids.length).find(c => isI(c) && c.getAttribute('aria-haspopup') === 'menu')
+    const tpl = kids.find(c => isI(c) && !c.hasAttribute('aria-haspopup') && !c.hasAttribute('data-disabled') && c.getAttribute('data-variant') !== 'destructive' && c.querySelector(':scope > span') && glyphs(c).length > 0)
+    // no submenu item to sit after: the end of the identity group (the host's second separator) is the place; with fewer separators there is none
+    const before = !sub && seps.length >= 2 ? seps[1] : null
+    if (!tpl) return this.miss('no-template')
+    if (!sub && !before) return this.miss('no-anchor')
+    const trig = (sub || tpl).cloneNode(true)
+    const spans = trig.querySelectorAll(':scope > span'), icons = glyphs(trig)
+    if (spans.length !== 1 || icons.length < (sub ? 2 : 1)) return this.miss('item-shape') // the host changed its menu item: add nothing
     const t = document.createElement('template'); t.innerHTML = ic('focus'); icons[0].replaceWith(t.content.firstChild)
     spans[0].textContent = 'Focus'
+    if (!sub) { // a plain item dressed as a submenu trigger: aria for it, and a chevron borrowed from the glyph's own element type
+      trig.setAttribute('aria-haspopup', 'menu'); trig.removeAttribute('data-variant'); trig.setAttribute('data-slot', 'context-menu-sub-trigger')
+      const chev = glyphs(trig)[0].cloneNode(false); chev.setAttribute('class', (chev.getAttribute('class') || '') + ' ml-auto'); chev.style.marginLeft = 'auto'; chev.innerHTML = '<path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>'
+      if (chev.tagName.toLowerCase() === 'svg') { chev.setAttribute('viewBox', '0 0 16 16'); chev.setAttribute('width', '1em'); chev.setAttribute('height', '1em') } else chev.className = 'codicon codicon-chevron-right ml-auto'
+      trig.appendChild(chev)
+    }
     ;['id', 'data-radix-collection-item', 'data-highlighted', 'aria-disabled', 'data-disabled'].forEach(a => trig.removeAttribute(a))
     trig.setAttribute('aria-expanded', 'false'); trig.setAttribute('data-state', 'closed'); trig.setAttribute('data-hf-rm-trigger', ''); trig.setAttribute('tabindex', '-1')
     const titleEl = row.querySelector('[data-slot=row-button]')
     const cur = this.cur = { menu, row, id, own, trig, tpl, sep: sep || null, panel: null, open: false, scope: scopeNow(), title: titleEl ? titleEl.textContent.trim().slice(0, 120) : '', tOpen: null, tClose: null, noRefocus: false }
-    menu.setAttribute('data-hf-rm', ''); after.after(trig)
+    menu.setAttribute('data-hf-rm', ''); if (sub) sub.after(trig); else before.before(trig); this.clearMiss()
     menu.addEventListener('focusScope.autoFocusOnUnmount', e => { if (cur.noRefocus) e.preventDefault() }) // a prompt that opens next keeps the focus (Radix would hand it back to the row)
     trig.addEventListener('pointerenter', e => { if (e.pointerType && e.pointerType !== 'mouse') return; clearTimeout(cur.tClose); trig.focus({ preventScroll: true }); clearTimeout(cur.tOpen); cur.tOpen = setTimeout(() => this.openPanel(cur, false), 100) })
     trig.addEventListener('pointerleave', () => clearTimeout(cur.tOpen))

@@ -11,7 +11,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
 process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
 const L = require('../e2e/lib.cjs')
 const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
-const EXPECTED = 81
+const EXPECTED = 84
 const why = L.whyRendererCannotRun()
 if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
 
@@ -88,11 +88,12 @@ const STUBS = () => {
   // row's "Session actions" label; the row is the context-menu trigger, open, and carries the plugin's hidden marker). Closing it works
   // the way Radix does: Escape on the document, then the focus hand-back event, which the plugin may decline.
   window.__hostMenu = o => {
-    o = Object.assign({ id: 'sid1', title: 'Chat sid1', group: null, label: 'Session actions', marker: true, kebab: false, rowState: 'open' }, o || {})
+    o = Object.assign({ id: 'sid1', title: 'Chat sid1', group: null, label: null, marker: true, kebab: false, rowState: 'open', portal: false, noAppearance: false, bare: false, kebabLabel: null }, o || {})
+    if (!o.label) o.label = o.portal ? 'Chat actions' : 'Session actions' // the Portal shell words the same host string differently
     document.querySelectorAll('.host-row,.host-group,[data-radix-popper-content-wrapper]').forEach(e => e.remove())
     const host = window.__host = { closed: false, refocus: null }
     const row = document.createElement('div'); row.className = 'host-row'; row.setAttribute('data-hermes-context-menu-trigger', ''); row.setAttribute('data-state', o.kebab ? 'closed' : o.rowState)
-    row.innerHTML = (o.marker ? `<span hidden aria-hidden="true" data-hf-sid="${o.id}"></span>` : '') + `<button type="button" data-slot="row-button">${o.title}</button><button type="button" data-session-actions aria-label="Session actions" data-state="${o.kebab ? 'open' : 'closed'}"></button>`
+    row.innerHTML = (o.marker ? `<span hidden aria-hidden="true" data-hf-sid="${o.id}"></span>` : '') + `<button type="button" data-slot="row-button">${o.title}</button>${o.portal ? `<button type="button" aria-haspopup="menu" aria-label="${o.kebabLabel || 'Chat actions: ' + o.title}" data-state="${o.kebab ? 'open' : 'closed'}"></button>` : `<button type="button" data-session-actions aria-label="Session actions" data-state="${o.kebab ? 'open' : 'closed'}"></button>`}`
     let holder = row
     if (o.group) { const g = document.createElement('div'); g.className = 'host-group'; g.setAttribute('data-gateway-group', o.group); g.appendChild(row); holder = g }
     document.body.appendChild(holder)
@@ -104,11 +105,12 @@ const STUBS = () => {
       if (!o2.sub) d.setAttribute('data-variant', o2.destructive ? 'destructive' : 'default')
       if (o2.sub) { d.setAttribute('aria-haspopup', 'menu'); d.setAttribute('aria-expanded', 'false'); d.setAttribute('data-state', 'closed'); d.id = 'radix-' + label.replace(/\W/g, '') }
       d.className = 'host-item flex items-center gap-2 rounded-md px-2 py-1 text-xs'; d.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 8px;height:24px'
-      d.innerHTML = o2.svg ? `<svg width="14" height="14" viewBox="0 0 24 24"><path d="M7 9h10"/></svg>${label}` : `<i aria-hidden="true" class="codicon"></i><span>${label}</span>` + (o2.sub ? '<i aria-hidden="true" class="codicon chev" style="margin-left:auto"></i>' : '')
+      const G = (cls, st) => o.portal ? `<svg aria-hidden="true" class="codicon ${cls || ''}" width="1em" height="1em" viewBox="0 0 24 24" style="${st || ''}"><path d="M7 9h10"/></svg>` : `<i aria-hidden="true" class="codicon ${cls || ''}" style="${st || ''}"></i>`
+      d.innerHTML = o2.svg ? `<svg width="14" height="14" viewBox="0 0 24 24"><path d="M7 9h10"/></svg>${label}` : G() + `<span>${label}</span>` + (o2.sub ? G('chev', 'margin-left:auto') : '')
       return d
     }
     const sep = () => { const d = document.createElement('div'); d.setAttribute('role', 'separator'); d.style.cssText = 'height:1px;background:#ddd;margin:4px -4px'; return d }
-    ;[item('Open in new tab'), item('New window'), sep(), item('Rename…'), item('Unpin'), item('Mark as unread'), item('Appearance', { sub: true }), item('Copy ID', { svg: true }), sep(), item('Branch'), item('Export'), item('Move to project', { sub: true }), sep(), item('Archive'), item('Delete', { destructive: true })].forEach(x => menu.appendChild(x))
+    ;(o.bare ? [item('Open in new tab'), item('Rename…'), item('Delete', { destructive: true })] : [item('Open in new tab'), item('New window'), sep(), item('Rename…'), item('Unpin'), item('Mark as unread'), ...(o.noAppearance ? [] : [item('Appearance', { sub: true })]), item('Copy ID', { svg: true }), sep(), item('Branch'), item('Export'), item('Move to project', { sub: true }), sep(), item('Archive'), item('Delete', { destructive: true })]).forEach(x => menu.appendChild(x))
     wrap.appendChild(menu); document.body.appendChild(wrap)
     const onKey = e => {
       if (e.key !== 'Escape' || !menu.isConnected) return
@@ -235,7 +237,7 @@ async function step(name, fn) {
   try { await fn(); results.push({ name, pass: true }); console.log('PASS', name, `(${Date.now() - t} ms)`) }
   catch (e) {
     for (const c of OPEN) await c.context.close().catch(() => {})
-    OPEN.clear(); results.push({ name, pass: false }); console.log('FAIL', name, '::', String(e && e.stack || e).split('\n').slice(0, 5).join(' | ').slice(0, 600)) }
+    OPEN.clear(); results.push({ name, pass: false }); console.log('FAIL', name, '::', String(e && e.stack || e).split('\n').slice(0, 14).join(' | ').slice(0, 1400)) }
 }
 
 ;(async () => {
@@ -1359,6 +1361,55 @@ async function step(name, fn) {
     const spyWipes = c => c.ev(() => { const root = window.__t.engine.root, d = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML'); window.__wipes = []; Object.defineProperty(root, 'innerHTML', { configurable: true, get() { return d.get.call(this) }, set(v) { window.__wipes.push(this.querySelectorAll('[data-hf-dotw]').length); d.set.call(this, v) } }) }) // records how many live dots are still inside the pane at the instant it is rewritten
     const noDotsAtWipe = async c => { const w = await c.ev(() => window.__wipes); assert.ok(w.length >= 3, 'the pane was rewritten ' + w.length + ' times'); assert.ok(w.every(n => n === 0), 'live dots were still inside the pane when it was rewritten: ' + w.join(',')) }
     const dCard = id => `.hf-card[data-id=${id}]:not(.ghost)`
+
+    await step('M11 the Portal shell (1.0.0): menu labelled "Chat actions", <svg> icons, a plain ⋯ button; Focus > still goes in right after Appearance, and a translated label is read from the row\u2019s own button', async () => {
+      const c = await mk(); await mReady(c)
+      const none = () => c.ev(() => document.querySelectorAll('[data-hf-rm-trigger]').length)
+      const wipe = () => c.ev(() => { document.querySelectorAll('.host-extra').forEach(e => e.remove()); window.__t.engine.rm.teardown() })
+      await mOpen(c, { portal: true }); await mTrig(c).waitFor({ timeout: 3000 })
+      const r = await c.ev(() => { const t = document.querySelector('[data-hf-rm-trigger]'); return { prev: t.previousElementSibling.textContent, text: t.textContent, svgs: t.querySelectorAll(':scope > svg').length, is: t.querySelectorAll(':scope > i').length, popup: t.getAttribute('aria-haspopup'), miss: document.documentElement.getAttribute('data-hf-menu-miss') } })
+      assert.deepEqual(r, { prev: 'Appearance', text: 'Focus', svgs: 2, is: 0, popup: 'menu', miss: null })
+      await wipe(); await mOpen(c, { portal: true, kebab: true }); await mTrig(c).waitFor({ timeout: 3000 }) // the ⋯ button of the Portal row (no data-session-actions)
+      await wipe(); await mOpen(c, { portal: true, label: 'Acciones del chat', kebabLabel: 'Acciones del chat: Chat sid1' }); await mTrig(c).waitFor({ timeout: 3000 })
+      await wipe(); await mOpen(c, { portal: true, label: 'Tab actions' }); await sleep(120)
+      assert.equal(await none(), 0, 'a label the row\u2019s button does not carry is not ours')
+      assert.equal((await mWrites(c)).length, 0)
+      await c.close()
+    })
+
+    await step('M12 without an Appearance submenu Focus > goes at the end of the identity group (before the second separator); with no anchor at all nothing is added', async () => {
+      const c = await mk(); await mReady(c)
+      const clear = () => c.ev(() => { document.querySelectorAll('.host-row,[data-radix-popper-content-wrapper]').forEach(e => e.remove()); window.__t.engine.rm.teardown() })
+      for (const portal of [false, true]) {
+        await clear(); await mOpen(c, { noAppearance: true, portal }); await mTrig(c).waitFor({ timeout: 3000 })
+        const r = await c.ev(() => { const t = document.querySelector('[data-hf-rm-trigger]'); return { prev: t.previousElementSibling.textContent, next: t.nextElementSibling.getAttribute('role'), text: t.textContent, popup: t.getAttribute('aria-haspopup'), glyphs: t.querySelectorAll(':scope > i, :scope > svg').length } })
+        assert.deepEqual(r, { prev: 'Copy ID', next: 'separator', text: 'Focus', popup: 'menu', glyphs: 2 })
+        await mTrig(c).click(); await mPanel(c).waitFor()
+        assert.deepEqual(await c.ev(() => Array.from(document.querySelectorAll('[data-hf-choice]')).map(x => x.textContent)), ['Now', 'Waiting\u2026', 'Snoozed\u2026', 'Backlog\u2026'])
+      }
+      await clear()
+      await mOpen(c, { bare: true }); await sleep(200) // a menu with neither a submenu item nor a second separator
+      assert.equal(await c.ev(() => document.querySelectorAll('[data-hf-rm-trigger]').length), 0, 'no submenu and no separators: no place for it')
+      assert.equal(await c.ev(() => document.documentElement.getAttribute('data-hf-menu-miss')), 'no-anchor')
+      await c.close()
+    })
+
+    await step('M13 a session menu that is left alone says why: one console.debug line and data-hf-menu-miss on <html>; unrelated menus stay silent; success and dispose clear it', async () => {
+      const c = await mk(); await mReady(c)
+      await c.ev(() => { window.__dbg = []; window.__dbgOrig = console.debug; console.debug = (...a) => { window.__dbg.push(a.join(' ')) } })
+      const miss = () => c.ev(() => ({ attr: document.documentElement.getAttribute('data-hf-menu-miss'), lines: window.__dbg.filter(l => /hermes-focus/.test(l)).length, trig: document.querySelectorAll('[data-hf-rm-trigger]').length }))
+      const fresh = async o => { await c.ev(() => { document.querySelectorAll('.host-extra').forEach(e => e.remove()); window.__t.engine.rm.teardown(); window.__t.engine.rm.clearMiss(); window.__dbg.length = 0 }); await mOpen(c, o); await sleep(150); return miss() }
+      assert.deepEqual(await fresh({ label: 'Tab actions' }), { attr: 'label-mismatch', lines: 1, trig: 0 })
+      assert.deepEqual(await fresh({ group: 'not json' }), { attr: 'owner-unknown', lines: 1, trig: 0 })
+      await c.ev(() => { window.__t.engine.status = 'loading' })
+      assert.deepEqual(await fresh({}), { attr: 'not-ready', lines: 1, trig: 0 })
+      await c.ev(() => { window.__t.engine.status = 'ready' })
+      assert.deepEqual(await fresh({ marker: false, label: 'Elsewhere' }), { attr: null, lines: 0, trig: 0 }, 'a menu that is nobody\u2019s session menu: silent')
+      assert.deepEqual(await fresh({}), { attr: null, lines: 0, trig: 1 }, 'a good menu: injected, no miss')
+      await c.ev(() => { window.__t.engine.rm.miss('probe') }); assert.equal((await miss()).attr, 'probe')
+      await c.ev(() => window.__disposers.forEach(f => f())); assert.equal((await miss()).attr, null, 'disposal clears it')
+      await c.ev(() => { console.debug = window.__dbgOrig }); await c.close()
+    })
 
     await step('D1 every visible card with a live chat has exactly one dot in the host\'s 14 px row lead; a deleted chat has none and keeps its lead', async () => {
       const c = await dEnv(dItems)
