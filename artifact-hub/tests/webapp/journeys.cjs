@@ -1014,7 +1014,17 @@ add("spaces-real", "spaces", async (T) => {
   await T.page.waitForSelector(".space-host .sp-root");
   const sp = T.page.frameLocator(".sp-root iframe");
   await T.expect("Space renders through /spaces/{id}/render (sandboxed, scripts run)", async () => { await sp.locator("[data-open]").first().waitFor({ timeout: 10000 }); return (await T.page.locator(".sp-root iframe").getAttribute("sandbox")) === "allow-scripts"; });
-  await T.expect("top bar shows the Space title", async () => /sample/i.test(await T.page.locator(".vt-name").textContent()));
+  if (T.phone) {
+    // phone: the Space is standalone, so its own toolbar is the only bar (no "back to Artifacts" header)
+    await T.expect("phone: no back-to-Artifacts bar over a Space", async () => (await T.page.locator(".viewer.space > .vbar").isVisible()) === false && (await T.page.locator(".viewer.space .back").isVisible()) === false);
+    await T.expect("phone: the Space toolbar shows the title", async () => (await T.page.locator(".sp-bar .sp-title").isVisible()) && /sample/i.test(await T.page.locator(".sp-bar .sp-title").textContent()));
+    await T.expect("phone: one bar, title and buttons on one row at the top", async () => {
+      const bar = await T.page.locator(".sp-bar").boundingBox(), t = await T.page.locator(".sp-bar .sp-title").boundingBox(), ask = await T.page.locator(".sp-bar button", { hasText: "Ask" }).boundingBox();
+      return bar.y <= 1 && bar.height < 60 && Math.abs((t.y + t.height / 2) - (ask.y + ask.height / 2)) < 6 && ask.x + ask.width <= T.args.width;
+    });
+  } else {
+    await T.expect("top bar shows the Space title", async () => /sample/i.test(await T.page.locator(".vt-name").textContent()));
+  }
   await T.page.waitForTimeout(500);
   await T.shot("spaces-viewer");
   // data-ask in the Space -> Ask panel streams the fake answer
@@ -1036,7 +1046,7 @@ add("spaces-real", "spaces", async (T) => {
   await T.page.getByRole("dialog").getByRole("button", { name: "Run it" }).click();
   await T.expect("approval runs and shows a receipt", async () => { await T.page.locator(".sp-status").getByText(/Approval (queued|running|done) ·/).waitFor({ timeout: 8000 }); return true; });
   await T.shot("spaces-approval");
-  await T.page.click(".back");
+  if (T.phone) await T.page.goBack(); else await T.page.click(".back");
   await T.expect("back to the hub, Space still listed", async () => { await T.page.waitForSelector(".space-row"); return (await T.page.locator('.space-row[data-id="sample-space"]').count()) === 1; });
 }, { real: true, ignoreConsole: [] });
 

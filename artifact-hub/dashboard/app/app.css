@@ -442,6 +442,17 @@ html.has-cbar #toast.at-bottom { bottom: calc(88px + env(safe-area-inset-bottom)
 .space-host { flex: 1; min-width: 0; min-height: 0; height: 100%; position: relative; }
 .space-host.titled .sp-title { display: none; }
 .space-host.titled .sp-bar { justify-content: flex-end; }
+/* Phone: a Space is a standalone app (Andrew, 2026-12-13). No "back to Artifacts" bar; the Space's own toolbar
+   is the only bar and carries the title, under the notch. Selectors outrank spaces.js's injected .sp-root rules. */
+@media (max-width: 639px), (pointer: coarse) and (max-height: 500px) {
+  .viewer.space > .vbar { display: none; }
+  .viewer.space .space-host.titled .sp-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; min-width: 0; }
+  .viewer.space .space-host .sp-root .sp-bar {
+    justify-content: flex-start; flex-wrap: nowrap;
+    padding: calc(env(safe-area-inset-top) + 6px) max(8px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+  }
+  .viewer.space .space-host .sp-root .sp-bar button { flex: none; }
+}
 
 /* panel inputs: no resize grip (it looks unfinished next to the Reply button); readable reply chip */
 .ask textarea.field, .reply textarea.field { resize: none; min-height: 64px; }
