@@ -99,8 +99,25 @@ export function mountViewer(root, app, id, params, dctx) {
     timers.add(setInterval(tick, POLL_MS));
   }
 
+  // The spinner over the page is dropped after 9 s whatever happens, so a render that stalls (a big page on a weak phone link)
+  // would leave a blank frame with no word. After SLOW_MS without the frame's load (or the page's own "ready") say so and offer Reload.
+  const SLOW_MS = parseInt(params.slowms, 10) > 0 ? parseInt(params.slowms, 10) : 20000;
+  let slowT;
+  cleanups.push(() => clearTimeout(slowT));
+  function armSlow() {
+    clearTimeout(slowT);
+    if (S.slow) { S.slow = false; paintBanners(); }
+    S.frameLoaded = false;
+    slowT = setTimeout(() => { if (S.alive && !S.frameLoaded) { S.slow = true; paintBanners(); } }, SLOW_MS);
+  }
+  function frameDone() {
+    S.frameLoaded = true; clearTimeout(slowT);
+    if (S.slow) { S.slow = false; paintBanners(); }
+  }
+
   function setFrame(bust) {
     S.frameReady = false;
+    armSlow();
     S.pendingScroll = bust ? S.lastY : null;
     S.bust = bust ? ++S.bust : S.bust;
     loadingTimer();
@@ -114,7 +131,7 @@ export function mountViewer(root, app, id, params, dctx) {
     setTimeout(() => { if (S.alive) { view.classList.remove("is-loading"); loading.hidden = true; } }, 9000);
   }
   const bustDelay = () => (S.bust ? 350 : 0);
-  on(frame, "load", () => { view.classList.remove("is-loading"); loading.hidden = true; clearTimeout(lt); });
+  on(frame, "load", () => { view.classList.remove("is-loading"); loading.hidden = true; clearTimeout(lt); frameDone(); });
 
   // ---------- deliverable: page switcher ----------
   const multi = () => !!(S.del && S.del.pages.length > 1);
@@ -234,6 +251,10 @@ export function mountViewer(root, app, id, params, dctx) {
         h("a", { class: "btn small", href: "#/a/" + encodeURIComponent(id), text: "Back to latest" })));
     }
     if (it.source_status === "missing") banners.append(h("div", { class: "banner warn", role: "status", "data-banner": "missing" }, ic("alert", 18), h("span", { class: "b-text", text: "The source file is missing. Showing the last saved copy." })));
+    if (S.slow) {
+      banners.append(h("div", { class: "banner warn", role: "status", "data-banner": "slow" }, ic("alert", 18), h("span", { class: "b-text", text: "This page is taking a long time to load." }),
+        h("button", { class: "btn small", type: "button", "data-act": "reload-frame", text: "Reload", onclick: () => setFrame(true) })));
+    }
     if (S.errorMsg && !S.errorDismissed) {
       banners.append(h("div", { class: "banner err", role: "alert", "data-banner": "error" }, ic("alert", 18), h("span", { class: "b-text", text: "This page hit an error" }),
         h("button", { class: "btn small", type: "button", "data-act": "fix", text: "Ask Hermes to fix it", onclick: askFix }),
@@ -284,7 +305,7 @@ export function mountViewer(root, app, id, params, dctx) {
     if (!d || d.source !== "artifact-hub" || typeof d.type !== "string") return;
     switch (d.type) {
       case "ready":
-        S.frameReady = true; loading.hidden = true; view.classList.remove("is-loading");
+        S.frameReady = true; frameDone(); loading.hidden = true; view.classList.remove("is-loading");
         post("mode", { comment: S.commentMode });
         sendPins();
         if (S.pendingScroll) { post("scrollto", { y: S.pendingScroll }); S.pendingScroll = null; }
