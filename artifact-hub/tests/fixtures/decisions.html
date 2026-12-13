@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Route study (decisions)</title>
+<style>
+  body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:640px;padding:16px;background:var(--background);color:var(--foreground)}
+  fieldset{border:1px solid var(--border);border-radius:10px;margin:0 0 14px;padding:10px 14px}
+  legend{font-weight:600;padding:0 6px}
+  label{display:block;padding:8px 0;min-height:24px}
+  .rec{color:var(--muted-foreground);font-size:.85em}
+  textarea{width:100%;min-height:70px;box-sizing:border-box;font:inherit}
+  button{font:inherit;padding:10px 18px;border-radius:8px;border:0;background:var(--accent);color:#fff;margin-top:10px}
+  #status{margin-top:10px}
+</style></head>
+<body>
+<h1>Route study</h1>
+<p>Pick one option per decision. The recommended option is already selected.</p>
+
+<!-- DECISIONS FORM: one fieldset per decision. data-q = the question text; each radio's value = the choice text;
+     data-rec on the recommended radio (and `checked`, so it is pre-selected). -->
+<form id="decisions" data-study="Route study">
+  <fieldset data-id="route" data-q="Which route do we take?">
+    <legend>1. Which route do we take?</legend>
+    <label><input type="radio" name="route" value="Route A" data-rec> Route A <span class="rec">(recommended)</span></label>
+    <label><input type="radio" name="route" value="Route B"> Route B</label>
+  </fieldset>
+  <fieldset data-id="ship" data-q="When do we ship?">
+    <legend>2. When do we ship?</legend>
+    <label><input type="radio" name="ship" value="This week"> This week</label>
+    <label><input type="radio" name="ship" value="Next week" data-rec> Next week <span class="rec">(recommended)</span></label>
+  </fieldset>
+  <label for="note"><strong>Note (optional)</strong></label>
+  <textarea id="note" name="note" maxlength="2000"></textarea>
+  <button type="submit" id="submit">Submit decisions</button>
+  <div id="status" role="status"></div>
+</form>
+
+<script>
+  // Pre-select each recommended option.
+  document.querySelectorAll('#decisions input[data-rec]').forEach(function (r) { r.checked = true; });
+  document.getElementById('decisions').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var form = e.currentTarget, status = document.getElementById('status');
+    var answers = [].map.call(form.querySelectorAll('fieldset[data-id]'), function (fs) {
+      var pick = fs.querySelector('input[type=radio]:checked'), rec = fs.querySelector('input[data-rec]');
+      return { id: fs.dataset.id, question: fs.dataset.q, choice: pick ? pick.value : '', recommended: rec ? rec.value : false };
+    });
+    if (answers.some(function (a) { return !a.choice; })) { status.textContent = 'Pick an option for every decision.'; return; }
+    if (!window.hub || !window.hub.submitDecisions) { status.textContent = 'Open this page in the artifact hub to send.'; return; }
+    status.textContent = 'Sending…';
+    window.hub.submitDecisions({ study: form.dataset.study, answers: answers, note: document.getElementById('note').value })
+      .then(function (r) { status.textContent = r.ok ? (r.resubmitted ? 'Sent again. The latest answer counts.' : 'Sent.') : (r.error || 'Could not send.'); });
+  });
+</script>
+</body></html>

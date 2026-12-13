@@ -34,7 +34,7 @@ def _load_core():
 
 
 _load_core()
-from artifact_hub_core import export, jobs, paths, render, shares, store as storemod  # noqa: E402
+from artifact_hub_core import decisions, export, jobs, paths, render, shares, store as storemod  # noqa: E402
 from artifact_hub_core.paths import Refused  # noqa: E402
 
 router = APIRouter()
@@ -383,6 +383,19 @@ def post_comment(r):
     thread = s.add_thread(iid, r.body.get("anchor"), r.body.get("body"))
     job = _maybe_job(s, iid, thread["id"], _bool(r.body.get("send_to_agent")))
     return 201, {"thread": thread, "job": job}
+
+
+@route("POST", "/items/{item_id}/decisions")
+def post_decisions(r):
+    """A decisions form's Submit. One ``kind: decisions`` thread per page; re-submitting appends (latest wins). It is
+    stored and handed over (outbox + the thread) but never starts the page-edit job."""
+    s = S()
+    iid = r.p["item_id"]
+    data = decisions.clean(r.body)
+    meta = s.refresh(iid)
+    if meta.get("archived"):
+        raise Refused("archived", "this page is archived", 409)
+    return 201, s.add_decisions(iid, data, decisions.format_body(data))
 
 
 @route("POST", "/items/{item_id}/comments/{tid}/reply")

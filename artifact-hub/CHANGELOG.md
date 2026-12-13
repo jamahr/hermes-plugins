@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Decisions forms. A page can submit its decisions from inside the viewer (Desktop and phone): `window.hub.submitDecisions({study, answers:[{id, question, choice, recommended}], note})` (bridge) -> viewer cleans and caps -> `POST /items/<id>/decisions` -> one `kind: "decisions"` comment thread per page (one message per submission, latest wins), never a page-edit job; viewer banner/toast "Decisions sent <time>" and "sent again". Delivery: the thread (read by the publishing session with `artifact_comments`) plus `<store>/decisions-outbox.jsonl` carrying the item's recorded session id. See README "Decisions forms". Tests: `tests/test_decisions.py`, `tests/decisions_e2e.py`.
+
+- Fix: the Comment control is reachable while you read a long page on a phone. It lived only in the top bar (out of thumb reach, nothing in the lower half of the screen). At <= 820 px the web viewer now docks a footer under the frame: a full-width **Comment** button (open-count badge) and **Threads**; while commenting, the same slot shows the dark hint bar (Tap to comment / Threads / Exit). The footer is a flex row of the viewer, not an overlay, so the frame is simply shorter: the end of the page is never covered, the quick-reply buttons and the Catch up panel (inside the frame) cannot sit under it, and the slow-load banner (above the frame) cannot overlap it. It honours `safe-area-inset-bottom`, is hidden while presenting and on a failed load, and desktop (> 820 px) is unchanged. Entering comment mode from the footer does not touch the frame, so the scroll position is kept and the next tap anchors where you are. Test: `tests/sticky_comment_e2e.py` (mobile Chromium, plus the iPhone 15 profile in Playwright WebKit when installed; 9/27 Chromium checks pass on the previous app via `--app-dir`, and those are the ones that cannot fail there). Files: `app/viewer.js`, `app/app.css`.
+
 ## 0.4.1
 
 - Fix: the generic page-edit job skips only dated Desk pages (`the-desk-<day>`, or a page published from `the-desk-YYYY-MM-DD.html`), the same rule as the Desk heartbeat gate. A page whose title merely starts "The Desk" (the Route A design prototype, id `the-desk-route-a-...`) now gets edit jobs, and its comments are no longer silently dropped. Undo of a quick reply uses the same rule. Test: `tests/test_desk_edit_guard.py`.

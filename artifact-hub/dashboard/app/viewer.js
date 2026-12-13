@@ -1,10 +1,11 @@
 // The artifact viewer: sandboxed frame, live reload, comment mode, threads panel, Present.
-import { h, ic, icon, clear, edited, ago, short, $, $$ } from "./util.js";
+import { h, ic, icon, clear, edited, ago, clock, short, $, $$ } from "./util.js";
 import { api, renderUrl, deliverableHash } from "./api.js";
 import { markdownEl } from "./markdown.js";
 import { openItemMenu, applyInstallMeta, resetInstallMeta, shareSheet, installSheet, restoreVersion, errorBlock } from "./menu.js";
 import { openDeliverableMenu, pagesLabel } from "./deliverables.js";
 import { openSheet, closePopover, openPopover, placeNear, toast, isPhone, isWide } from "./ui.js";
+const isNarrow = () => window.matchMedia("(max-width: 820px)").matches;   // keep in step with the @media (max-width: 820px) .cfoot rules in app.css
 
 const POLL_MS = 3000;
 const PAGE_TABS_MAX = 6;   // up to this many pages: a tab strip; more: previous/next + a numbered page list
@@ -18,6 +19,26 @@ const cleanAnchor = (a) => {
   const pct = (v) => { const n = typeof v === "number" && Number.isFinite(v) ? v : 0.5; return Math.min(1, Math.max(0, n)); };
   return { selector: plain(a.selector, 500), text: plain(a.text, 120), xpct: pct(a.xpct), ypct: pct(a.ypct), snippet: typeof a.snippet === "string" ? a.snippet.slice(0, 2000) : "" };
 };
+
+// Decisions forms (window.hub.submitDecisions in the page's bridge). Caps mirror artifact_hub_core/decisions.py; the server
+// cleans again. Strings are one line (control characters become spaces); the note keeps newlines and tabs.
+const DEC_MAX = { answers: 30, study: 120, id: 60, question: 300, choice: 200, note: 2000 };
+const decNote = (v, n) => String(typeof v === "string" ? v : "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, "").replace(/\r\n?/g, "\n").slice(0, n).trim();
+export function cleanDecisions(d) {
+  if (!d || typeof d !== "object" || !Array.isArray(d.answers) || !d.answers.length) return { error: "No decisions to send." };
+  if (d.answers.length > DEC_MAX.answers) return { error: "Too many decisions in one go (at most " + DEC_MAX.answers + ")." };
+  const seen = new Set(), answers = [];
+  for (const a of d.answers) {
+    if (!a || typeof a !== "object") return { error: "Decisions are malformed." };
+    const id = plain(a.id, DEC_MAX.id), question = plain(a.question, DEC_MAX.question), choice = plain(a.choice, DEC_MAX.choice);
+    if (!id || !question || !choice) return { error: "Every decision needs an id, a question and a choice." };
+    if (seen.has(id)) return { error: "Two decisions share the id " + id + "." };
+    seen.add(id);
+    const rec = typeof a.recommended === "boolean" ? a.recommended : (typeof a.recommended === "string" ? plain(a.recommended, DEC_MAX.choice) : false);
+    answers.push({ id, question, choice, recommended: rec });
+  }
+  return { body: { study: plain(d.study, DEC_MAX.study), answers, note: decNote(d.note, DEC_MAX.note) } };
+}
 
 // Desk quick replies (contract 2026-12-09). Item-id pattern = jobs.DESK_DATED_RE in artifact_hub_core/jobs.py.
 const DESK_DATED_RE = /^the-desk-(?:\d{4}-\d{2}-\d{2}|(?:mon|tue|wed|thu|fri|sat|sun)-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\d{1,2})(?:-[a-z0-9]{4})?$/;
@@ -57,10 +78,16 @@ export function mountViewer(root, app, id, params, dctx) {
     h("button", { class: "btn small", type: "button", "data-act": "threads", text: "Threads" }),
     h("button", { class: "btn small primary", type: "button", "data-act": "done", "aria-label": "Exit comments", title: "Exit comments", text: "Exit" }));
   const exitPresent = h("button", { class: "present-exit", type: "button", "aria-label": "Exit full screen", hidden: true, html: icon("close") });
-  const stage = h("div", { class: "stage" }, frame, loading, pending, cbar, exitPresent);
+  const stage = h("div", { class: "stage" }, frame, loading, pending, exitPresent);
   const panel = h("aside", { class: "panel", "aria-label": "Comments", hidden: true });
   const body = h("div", { class: "vbody" }, stage, panel);
-  const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, pagesBar, banners, body);
+  // Docked comment footer (<= 820 px): the Comment control lives in thumb reach under the frame, not only in the top bar.
+  // It is a flex row of the viewer (not an overlay), so the frame is shorter by its height and the end of the page is never covered.
+  const footComment = h("button", { class: "btn primary cfoot-comment", type: "button", "data-act": "comment-bar", "aria-pressed": "false" }, ic("comment", 20), h("span", { class: "cfoot-label", text: "Comment" }), h("span", { class: "cfoot-badge", hidden: true }));
+  const footThreads = h("button", { class: "btn cfoot-threads", type: "button", "data-act": "threads-bar", text: "Threads" });
+  const footIdle = h("div", { class: "cfoot-idle" }, footComment, footThreads);
+  const cfoot = h("div", { class: "cfoot", role: "region", "aria-label": "Comment" }, footIdle, cbar);
+  const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, pagesBar, banners, body, cfoot);
   root.replaceChildren(view);
   view.classList.add("is-loading");
   loading.hidden = false;
@@ -239,6 +266,10 @@ export function mountViewer(root, app, id, params, dctx) {
     const wantIcon = S.commentMode ? "close" : "comment";
     if (commentBtn.dataset.icon !== wantIcon) { commentBtn.dataset.icon = wantIcon; commentBtn.querySelector(".ico").replaceWith(ic(wantIcon)); }
     commentBtn.setAttribute("aria-label", S.commentMode ? "Exit comments" : "Comment" + (open ? ", " + open + " open" : ""));
+    footComment.disabled = !!v; footComment.title = v ? "Go back to the latest version to comment" : "Comment";
+    footComment.setAttribute("aria-label", "Comment" + (open ? ", " + open + " open" : ""));
+    const fb = footComment.querySelector(".cfoot-badge"); fb.hidden = !open; fb.textContent = String(open);
+    footThreads.hidden = !S.threads.length;
     paintBanners();
   }
 
@@ -251,6 +282,12 @@ export function mountViewer(root, app, id, params, dctx) {
         h("a", { class: "btn small", href: "#/a/" + encodeURIComponent(id), text: "Back to latest" })));
     }
     if (it.source_status === "missing") banners.append(h("div", { class: "banner warn", role: "status", "data-banner": "missing" }, ic("alert", 18), h("span", { class: "b-text", text: "The source file is missing. Showing the last saved copy." })));
+    const dec = lastDecisions();
+    if (dec) {
+      banners.append(h("div", { class: "banner info", role: "status", "data-banner": "decisions" }, ic("check", 18),
+        h("span", { class: "b-text", text: "Decisions sent " + clock(dec.last.ts) + (dec.count > 1 ? " (sent " + dec.count + " times; the latest answer counts)" : "") }),
+        h("button", { class: "btn small", type: "button", "data-act": "see-decisions", text: "View", onclick: () => openThreads(dec.thread.id, true) })));
+    }
     if (S.slow) {
       banners.append(h("div", { class: "banner warn", role: "status", "data-banner": "slow" }, ic("alert", 18), h("span", { class: "b-text", text: "This page is taking a long time to load." }),
         h("button", { class: "btn small", type: "button", "data-act": "reload-frame", text: "Reload", onclick: () => setFrame(true) })));
@@ -318,6 +355,9 @@ export function mountViewer(root, app, id, params, dctx) {
       case "qrsend": // a Desk quick-reply button was tapped in the page (its bridge only sends this on a Desk page)
         sendQuickReply(d);
         break;
+      case "decisions":
+        sendDecisions(d);
+        break;
       case "pinclick":
         if (typeof d.tid === "string" && S.threads.some((t) => t.id === d.tid)) openThreads(d.tid, true);
         break;
@@ -344,6 +384,34 @@ export function mountViewer(root, app, id, params, dctx) {
         break;
     }
   });
+
+  // ---------- decisions forms ----------
+  // The page can't post (sandboxed, no network), so its bridge asks us. We clean and cap the data, POST it once, tell the page
+  // how it went, and show "Decisions sent <time>" (the banner is built from the thread, so it survives a reload).
+  let decBusy = false;
+  async function sendDecisions(d) {
+    const rid = typeof d.rid === "string" ? d.rid.slice(0, 60) : "";
+    const reply = (r) => post("decisions-result", Object.assign({ rid }, r));
+    if (!S.item || S.item.archived || S.version) { const error = "Open the latest version of this page to send decisions."; toast(error); reply({ ok: false, error }); return; }
+    const c = cleanDecisions(d);
+    if (c.error) { toast(c.error); reply({ ok: false, error: c.error }); return; }
+    if (decBusy) { reply({ ok: false, error: "Already sending." }); return; }
+    decBusy = true;
+    try {
+      const res = await api.submitDecisions(id, c.body);
+      mergeThread(res.thread);
+      const at = res.message && res.message.ts;
+      toast(res.resubmitted ? "Decisions sent again at " + clock(at) + ". The latest answer replaces the earlier one." : "Decisions sent at " + clock(at));
+      reply({ ok: true, at, resubmitted: !!res.resubmitted });
+    } catch (e) { const error = e.detail || "Couldn't send the decisions."; toast(error); reply({ ok: false, error }); }
+    finally { decBusy = false; }
+  }
+  // the latest decisions message of this page's decisions thread, if any
+  function lastDecisions() {
+    const t = S.threads.find((x) => x.kind === "decisions");
+    const ms = t ? (t.messages || []).filter((m) => m.kind === "decisions") : [];
+    return t && ms.length ? { thread: t, last: ms[ms.length - 1], count: ms.length } : null;
+  }
 
   // ---------- Desk quick replies ----------
   // The page can't post (sandboxed, no network), so its bridge asks us. We only act on a dated, un-archived Desk page at
@@ -406,12 +474,18 @@ export function mountViewer(root, app, id, params, dctx) {
     S.commentTrusted = !!on && trusted === true;
     if (!fromFrame) post("mode", { comment: on });
     if (isWide()) S.panelOpen = on;
-    cbar.hidden = !on || !isPhone();
-    document.documentElement.classList.toggle("has-cbar", on && isPhone());
+    syncFoot();
     if (!on) { closeComposer(); }
     view.classList.toggle("commenting", on);
     syncPanel();
     paintBar();
+  }
+
+  // The footer is shown by CSS at <= 820 px; this only picks which half of it (idle: Comment / Threads, or comment mode: hint / Threads / Exit).
+  function syncFoot() {
+    cbar.hidden = !S.commentMode || !isNarrow();
+    footIdle.hidden = S.commentMode;
+    document.documentElement.classList.toggle("has-cbar", isNarrow());
   }
 
   function syncPanel() {
@@ -424,6 +498,8 @@ export function mountViewer(root, app, id, params, dctx) {
   }
 
   commentBtn.addEventListener("click", (e) => setCommentMode(!S.commentMode, false, e.isTrusted));
+  footComment.addEventListener("click", (e) => setCommentMode(true, false, e.isTrusted));   // enters comment mode in place: the frame keeps its scroll position
+  footThreads.addEventListener("click", () => openThreads(null));
   cbar.querySelector('[data-act="done"]').addEventListener("click", () => setCommentMode(false));
   cbar.querySelector('[data-act="threads"]').addEventListener("click", () => openThreads(null));
 
@@ -503,7 +579,7 @@ export function mountViewer(root, app, id, params, dctx) {
     if (i >= 0) S.threads[i] = t; else S.threads.push(t);
     paintAll();
   }
-  function paintAll() { paintBar(); sendPins(); if (S.panelEl) renderPanel(); }
+  function paintAll() { paintBar(); paintBanners(); sendPins(); if (S.panelEl) renderPanel(); }
 
   async function refreshThreads() {
     try { const r = await api.comments(id); S.threads = r.threads || []; paintAll(); } catch (_) {}
@@ -675,7 +751,7 @@ export function mountViewer(root, app, id, params, dctx) {
     const working = jobsRunning(t.id);
     const orphan = t.anchor && S.positions.has(t.id) && S.positions.get(t.id) == null && t.status === "open";
     const oldV = t.anchor && t.anchor.version && S.item && t.anchor.version < S.item.current_version;
-    const ctxText = t.anchor ? (t.anchor.text ? "On “" + String(t.anchor.text).replace(/\s+/g, " ").slice(0, 36) + "”" : "") : "About this page";
+    const ctxText = t.kind === "decisions" ? "Decisions sent from the page" : t.anchor ? (t.anchor.text ? "On “" + String(t.anchor.text).replace(/\s+/g, " ").slice(0, 36) + "”" : "") : "About this page";
     // collapsed row: the thread's first message as its title, then who spoke last, a one-line preview of that
     // message and how many replies there are
     const replies = Math.max(0, t.messages.length - 1);
@@ -822,8 +898,9 @@ export function mountViewer(root, app, id, params, dctx) {
     else if (e.key === "p" && S.item) { e.preventDefault(); present(!S.presenting); }
   });
 
-  on(window, "resize", () => { if (S.alive) { if (isWide() !== (S.panelEl === panel) && (S.commentMode || S.panelOpen)) { S.panelEl = null; syncPanel(); } cbar.hidden = !S.commentMode || !isPhone(); } });
+  on(window, "resize", () => { if (S.alive) { if (isWide() !== (S.panelEl === panel) && (S.commentMode || S.panelOpen)) { S.panelEl = null; syncPanel(); } syncFoot(); } });
 
+  syncFoot();
   load();
 
   function this_onEscape() { return api2.onEscape(); }

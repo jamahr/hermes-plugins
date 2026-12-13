@@ -73,6 +73,7 @@ export const api = {
   activity: (id) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/activity?limit=100"),
   comments: (id) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments"),
   addComment: (id, body) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments", json("POST", body)),
+  submitDecisions: (id, body) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/decisions", json("POST", body)),
   reply: (id, tid, body) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid) + "/reply", json("POST", body)),
   deleteThread: (id, tid) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid), json("DELETE")),
   setThread: (id, tid, status) => fetchJSON(API + "/items/" + encodeURIComponent(id) + "/comments/" + encodeURIComponent(tid), json("PATCH", { status })),

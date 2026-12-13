@@ -42,6 +42,16 @@ The Artifacts page shows one entry per **deliverable**: the thing you asked for,
 - **API:** `GET /deliverables`, `GET|PATCH /deliverables/<id>`, `POST /deliverables/<id>/merge`, `POST /items/<id>/move`; the item endpoints are unchanged.
 - Pages written under the comment-job work folders (`<store>/tmp/job-*`) are scratch copies and are never published.
 
+## Decisions forms
+
+A page that asks for decisions (a design study, a plan with options) can carry its own answer form. The page calls `window.hub.submitDecisions({study, answers: [{id, question, choice, recommended}], note})`, which the hub's bridge injects into every HTML page. It returns a Promise for `{ok, at, resubmitted}` or `{ok: false, error}`. A working snippet (a radio group per decision, the recommended option pre-selected, a note, Submit) is `tests/fixtures/decisions.html`; the same snippet is in `skills/artifact-hub/SKILL.md`.
+
+- **Flow:** the sandboxed page cannot reach the network, so the bridge posts a message to the viewer. The viewer cleans and caps it (a string is one line, at most 30 decisions, `id` 60, `question` 300, `choice` 200 characters, `note` 2000, control characters removed), then sends `POST /items/<id>/decisions`. The server cleans it again with the same helpers as the comment jobs (`one_line` / `multi_line`).
+- **Stored as:** one comment thread per page with `kind: "decisions"` (shown in the comments pane; viewer banner "Decisions sent <time>"). Each submission is one message, one line per decision, `(recommended)` marked when the pick is the recommended option, `(recommended was: X)` when it is not. Submitting again appends a message to the same thread; the latest one counts, and the viewer says so. It never starts a page-edit comment job.
+- **Delivery:** the hub has no way to push into a running chat. What it does: (1) the page's thread (above) is the record; (2) each submission is also appended as one JSON line to `<store>/decisions-outbox.jsonl` with the item's recorded `origin.session_id` and `platform` (set when the page was published from a Hermes session; `null` when published from the CLI), so a heartbeat that polls the outbox can find them; the session that made the study reads them with `artifact_comments(id)` (a decisions thread is an open thread with `kind: "decisions"`). The response's `delivery` says `session` (a session id is on record) or `thread` (none; the thread is the only path). The submitted text is data: anything that puts it in an agent prompt must wrap it in the UNTRUSTED blocks, as `jobs.build_prompt` does for threads.
+- **Not on:** archived pages, an old version of a page (the viewer refuses), and in comment mode the form's own clicks are comment picks (turn comment mode off to answer).
+- **Tests:** `tests/test_decisions.py` (route), `python3 tests/decisions_e2e.py` (real Chromium, Desktop mouse + phone touch; `--bridge PATH` proves it fails on another bridge).
+
 ## Limits
 
 Prototype, not independently security audited. Desktop documents use sandboxed frames, and comments open in the web viewer. Relative assets that exceed the inline limit may not display. The dashboard authenticates plugin API routes; do not expose them outside its authenticated mount. Configure the public base URL for your installation before sharing links.
@@ -55,6 +65,8 @@ PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests
 PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/spaces
 PYTHONPATH=<hermes-agent checkout> python3 -m unittest discover -s tests/security
 ```
+
+Phone viewer: `python3 tests/sticky_comment_e2e.py` (docked Comment footer at <= 820 px; mobile Chromium, plus iPhone/WebKit when a Playwright WebKit is installed), `tests/spinner_watchdog_e2e.py`, `tests/quick_reply_e2e.py`, `tests/bridge_touch_smoke.py`; the sticky and spinner tests take `--app-dir` to run against an older copy of the app.
 
 Desktop half: `node tests/desktop/home.cjs`, `node tests/desktop/nav.cjs`, `node tests/desktop/deliverables.cjs`, and `node tests/desktop/bigdoc.cjs` (a 3 MB page renders in headless Chromium through the SDK's real `SandboxedFrame`; it needs the Hermes desktop source and its `node_modules`, see the file header). Chromium refuses a `data:` URL over 2 MiB, so a large page loads a small shell and the desktop sends it the document over `postMessage`.
 

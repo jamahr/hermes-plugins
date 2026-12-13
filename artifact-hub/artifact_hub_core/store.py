@@ -34,7 +34,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}-[a-z2-7]{4}$")
 TID_RE = re.compile(r"^t_[0-9a-f]{8}$")
 JOB_RE = re.compile(r"^j_[0-9a-f]{10}$")
 EVENT_TYPES = {"published", "version", "renamed", "pinned", "archived", "restored", "duplicated", "moved",
-               "comment", "reply", "resolved", "reopened", "job_error", "thumbnail"}
+               "comment", "reply", "decisions", "resolved", "reopened", "job_error", "thumbnail"}
 
 _LOCK = threading.RLock()
 
@@ -588,6 +588,40 @@ class Store(DeliverableMixin):
             meta["updated_at"] = msg["ts"]
             write_json(self.items_dir / item_id / "meta.json", meta)
             return t
+
+    def add_decisions(self, item_id: str, data: dict, body: str) -> dict:
+        """Store one decisions submission (``data`` cleaned by ``decisions.clean``, ``body`` its formatted text) as an owner
+        message in the page's ``kind: decisions`` thread; the first submission creates the thread, later ones append (latest
+        wins). Never starts a comment job. Also writes one line to ``decisions-outbox.jsonl`` for whoever reads the hub on
+        behalf of the publishing session (see README, "Decisions forms"). Returns {thread, message, resubmitted, delivery}."""
+        with _LOCK:
+            meta = self.meta(item_id)
+            c = self.comments(item_id)
+            ts = now_iso()
+            origin = meta.get("origin") if isinstance(meta.get("origin"), dict) else {}
+            sid = origin.get("session_id") or None
+            delivery = {"mode": "session" if sid else "thread", "session_id": sid, "platform": origin.get("platform") or None}
+            msg = {"id": "m_" + secrets.token_hex(4), "author": "owner", "kind": "decisions", "body": body, "ts": ts,
+                   "decisions": {"study": data["study"], "answers": data["answers"], "note": data["note"]}, "delivery": delivery}
+            thread = next((t for t in c["threads"] if t.get("kind") == "decisions"), None)
+            resubmitted = thread is not None
+            if thread is None:
+                thread = {"id": "t_" + secrets.token_hex(4), "anchor": None, "status": "open", "kind": "decisions",
+                          "created_at": ts, "messages": []}
+                c["threads"].append(thread)
+            elif thread.get("status") == "resolved":
+                thread["status"] = "open"
+            thread["messages"].append(msg)
+            self._save_comments(item_id, c)
+            self.event(item_id, "decisions", ("Decisions sent again: " if resubmitted else "Decisions sent: ") + body.split("\n", 1)[0][:100], thread_id=thread["id"])
+            meta["updated_at"] = ts
+            write_json(self.items_dir / item_id / "meta.json", meta)
+            row = {"ts": ts, "item_id": item_id, "title": meta.get("title"), "thread_id": thread["id"], "message_id": msg["id"],
+                   "resubmitted": resubmitted, "session_id": sid, "platform": delivery["platform"], "study": data["study"],
+                   "answers": data["answers"], "note": data["note"], "text": body}
+            with open(self.root / "decisions-outbox.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return {"thread": thread, "message": msg, "resubmitted": resubmitted, "delivery": delivery}
 
     @staticmethod
     def _thread(c: dict, tid: str) -> dict:

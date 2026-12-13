@@ -499,12 +499,43 @@
     doc.addEventListener("mousemove", onMove, true);
     doc.addEventListener("keydown", onKey, true);
 
+    // ---- Decisions forms: window.hub.submitDecisions({study, answers:[{id, question, choice, recommended}], note}) ----
+    // The sandboxed page cannot reach the network, so it asks the viewer, which validates, caps and POSTs it. Returns a
+    // Promise for {ok, at, resubmitted} (or {ok:false, error}); at most one request per 2 s, answers capped here too.
+    var hubSeq = 0, hubWait = {}, hubLast = 0;
+    function hubStr(v, n) { return typeof v === "string" || typeof v === "number" ? String(v).slice(0, n) : ""; }
+    window.hub = window.hub || {
+      submitDecisions: function (p) {
+        return new Promise(function (resolve) {
+          try {
+            var now = Date.now();
+            if (now - hubLast < 2000) { resolve({ ok: false, error: "Wait a moment before sending again." }); return; }
+            if (!p || typeof p !== "object" || !Array.isArray(p.answers) || !p.answers.length) { resolve({ ok: false, error: "No decisions to send." }); return; }
+            hubLast = now;
+            var rid = "d" + (++hubSeq) + "-" + now.toString(36);
+            var answers = p.answers.slice(0, 40).map(function (a) {
+              a = a && typeof a === "object" ? a : {};
+              var rec = a.recommended;
+              return { id: hubStr(a.id, 80), question: hubStr(a.question, 400), choice: hubStr(a.choice, 300),
+                       recommended: typeof rec === "boolean" ? rec : hubStr(rec, 300) };
+            });
+            var timer = setTimeout(function () { delete hubWait[rid]; resolve({ ok: false, error: "No answer from the viewer." }); }, 20000);
+            hubWait[rid] = function (r) { clearTimeout(timer); resolve(r); };
+            send("decisions", { rid: rid, study: hubStr(p.study, 200), answers: answers, note: hubStr(p.note, 4000) });
+          } catch (e) { resolve({ ok: false, error: "Could not send." }); }
+        });
+      }
+    };
+
     window.addEventListener("message", function (e) {
       try {
         if (e.source !== parent) return;
         var d = e.data;
         if (!d || d.source !== SRC || typeof d.type !== "string") return;
-        if (d.type === "mode") setMode(d.comment);
+        if (d.type === "decisions-result") {
+          var cb = typeof d.rid === "string" && hubWait[d.rid];
+          if (cb) { delete hubWait[d.rid]; cb({ ok: !!d.ok, at: typeof d.at === "string" ? d.at.slice(0, 40) : null, resubmitted: !!d.resubmitted, error: typeof d.error === "string" ? d.error.slice(0, 200) : null }); }
+        } else if (d.type === "mode") setMode(d.comment);
         else if (d.type === "pins") {
           pins = Array.isArray(d.pins) ? d.pins : [];
           showResolved = !!d.showResolved;
