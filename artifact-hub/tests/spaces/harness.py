@@ -74,6 +74,9 @@ def render(space_id: str, theme: str = 'light', seen: str = ''):
     except KeyError: raise HTTPException(404, 'not found')
     except ValueError as exc: raise HTTPException(400, str(exc))
     return HTMLResponse(html, headers={'Content-Security-Policy':'sandbox allow-scripts allow-popups allow-modals allow-forms allow-downloads', 'X-Content-Type-Options':'nosniff', 'Cache-Control':'no-store'})
+@app.get('/api/plugins/artifact-hub/health')
+def hub_health():
+    return {'ok': True}   # an older hub: no `features`, so the "This screen isn't working" menu item stays hidden
 app.mount('/plugin', StaticFiles(directory=str(PLUGIN)), name='plugin')
 if __name__ == '__main__':
     uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

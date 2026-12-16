@@ -34,7 +34,7 @@ def _load_core():
 
 
 _load_core()
-from artifact_hub_core import decisions, export, jobs, paths, render, shares, store as storemod  # noqa: E402
+from artifact_hub_core import decisions, export, jobs, paths, render, screen_feedback, shares, space_feedback, store as storemod  # noqa: E402
 from artifact_hub_core.paths import Refused  # noqa: E402
 
 router = APIRouter()
@@ -125,7 +125,7 @@ def _disposition(name: str) -> str:
 # ------------------------------------------------------------------ basics
 @route("GET", "/health")
 def health(r):
-    return {"ok": True, "version": paths.VERSION, "root": str(S().root)}
+    return {"ok": True, "version": paths.VERSION, "root": str(S().root), "features": ["screen-feedback"]}
 
 
 @route("GET", "/items")
@@ -462,6 +462,42 @@ def feedback(r):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ "This screen isn't working"
+@route("GET", "/screen-feedback")
+def screen_feedback_status(r):
+    """The viewer asks this once to learn the route is live (an older server answers 404, so the menu item stays hidden)."""
+    return {"ok": True, "chips": list(screen_feedback.CHIPS), "max_words": screen_feedback.MAX_WORDS, "max_html": screen_feedback.MAX_HTML}
+
+
+@route("POST", "/screen-feedback")
+def post_screen_feedback(r):
+    """File Andrew's words + the exact screen state under that screen's feedback log (see artifact_hub_core/screen_feedback.py).
+    Answers at once; the picture is drawn in the background. A refused request writes nothing."""
+    kind, sid = screen_feedback.peek_surface(r.body)
+    meta, space_title, src, stored = None, None, None, None
+    if kind == "item":
+        try:
+            meta = S().meta(sid)
+            src = _src_dir(meta)
+        except Refused:
+            meta = None
+        if meta and not (isinstance(r.body.get("snapshot"), dict) and r.body["snapshot"].get("html")):
+            try:
+                stored = S().read_snapshot(meta["id"], meta["current_version"])   # the picture's fallback when the live page sent no copy
+            except Refused:
+                stored = None
+    else:
+        try:
+            space_title = space_feedback._read_json(space_feedback.space_dir(sid) / "space.json", 256 * 1024).get("title")
+        except Refused:
+            space_title = None
+    res = screen_feedback.file_report(r.body, item_meta=meta, space_title=space_title if isinstance(space_title, str) else None, fallback_html=stored)
+    screen_feedback.render_in_background(res, item_src=(src,) if src is not None else None)
+    out = screen_feedback.public(res)
+    out["message"] = f"Filed to {res['surface']} feedback (item {res['item']}). Hermes will pick it up."
+    return 201, out
+
+
 # ------------------------------------------------------------------ Spaces: same-origin sandboxed render
 def _spaces_module():
     """Import ``spaces_render.py`` (written on another branch) from this file's directory, by path."""
@@ -497,13 +533,24 @@ def render_space(r):
     if mod is None:
         return 501, {"error": "spaces_render missing", "detail": "spaces_render.py is not installed next to plugin_api.py"}
     try:
-        html = mod.render_space_document(sid, theme=theme, seen=seen)
+        html = mod.render_space_document(sid, theme=theme, seen=seen, feedback_route=True)   # this process has the feedback route below
     except KeyError:
         raise Refused("not_found", "no such space", 404)
     except ValueError as exc:
         raise Refused("bad_request", str(exc)[:200] or "bad request")
     return Response(html.encode("utf-8") if isinstance(html, str) else html, media_type="text/html; charset=utf-8",
                     headers=render.render_headers())
+
+
+@route("POST", "/spaces/{space_id}/feedback")
+def post_space_feedback(r):
+    """Dismiss / restore an item or add / remove a standing rule in a Space that opted in (space.json ``feedback: true``).
+    Validated again here (the viewer already did); a refused request writes nothing. One line per event goes to the Space's
+    ``feedback.jsonl``."""
+    sid = r.p["space_id"]
+    if not _SPACE_ID.match(sid):
+        raise Refused("bad_space", "bad space id")
+    return 201, space_feedback.post(S(), sid, r.body)
 
 
 # Desktop JSON bridge. Authentication is enforced by the dashboard plugin mount.

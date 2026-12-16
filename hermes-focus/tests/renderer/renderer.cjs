@@ -11,7 +11,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-renderer-home-'))
 process.env.HERMES_HOME = HOME // before lib.cjs reads it: the scratch home is "the real one" as far as the harness's guard goes
 const L = require('../e2e/lib.cjs')
 const PLUGIN_JS = process.env.FOCUS_PLUGIN_JS || path.join(__dirname, '..', '..', 'desktop', 'plugin.js') // override only to run these cases against an older plugin.js
-const EXPECTED = 84
+const EXPECTED = 86
 const why = L.whyRendererCannotRun()
 if (why) { console.log('SKIPPED renderer: ' + why); process.exit(0) }
 
@@ -320,7 +320,7 @@ async function step(name, fn) {
       await c.close(); await c2.close()
     })
 
-    await step('B1 while the pane is hidden, a scope change still discards in-flight work and the next show reads the new scope', async () => {
+    await step('B1 while the pane is hidden, a scope change still discards in-flight work and reads the new scope at once (the session menu and row glyphs need it)', async () => {
       const c = await mk({ hold: '(x) => x.path === "/desktop/state"' })
       await c.until(() => window.__calls.length >= 1)
       await c.ev(() => { const e = window.__t.engine; e.setVisible(false); e.detach(document.getElementById('root')) })
@@ -328,7 +328,8 @@ async function step(name, fn) {
       await c.ev(() => window.__calls[0].resolveWith(window.__state(9, [window.__mkItem('a-late')])))
       await sleep(150)
       assert.deepEqual(await c.ev(() => { const e = window.__t.engine; return { n: e.items.length, rev: e.rev, st: e.status } }), { n: 0, rev: 0, st: 'loading' })
-      await c.ev(() => { window.__hold = null; const e = window.__t.engine; e.setVisible(true) })
+      assert.deepEqual(await c.ev(() => window.__calls.filter(x => x.held && x.path === '/desktop/state').map(x => x.scope)), ['B|0'], 'the new scope is read while hidden')
+      await c.ev(() => { window.__hold = null; window.__calls.filter(x => x.held).forEach(x => x.release()); const e = window.__t.engine; e.setVisible(true) })
       await c.until(() => window.__t.engine.status === 'ready')
       assert.ok(await c.ev(() => window.__calls.length) >= 2)
       await c.close()
@@ -1179,9 +1180,11 @@ async function step(name, fn) {
       assert.equal(await tryOne({ group: 'not json' }), 0)
       assert.equal(await tryOne({}, () => { const g = document.createElement('div'); g.className = 'host-extra'; g.setAttribute('data-gateway-group', '["local","A"]'); document.body.appendChild(g) }), 0, 'grouped sidebar but this row sits outside every group')
       assert.equal(await tryOne({ kebab: true }), 1, 'the row\u2019s own \u22ef menu is the same session menu')
-      await c.ev(() => { window.__t.engine.status = 'loading' })
-      assert.equal(await tryOne({}), 0, 'board not loaded')
-      await c.ev(() => { window.__t.engine.status = 'ready' })
+      await c.ev(() => { window.__t.engine.status = 'loading'; window.__hold = x => x.path === '/desktop/state' })
+      assert.equal(await tryOne({}, null), 0, 'board not loaded (its read is still out)')
+      await c.ev(() => window.__calls.filter(x => x.held).forEach(x => x.rejectWith('503: down'))); await sleep(120)
+      assert.equal(await none(), 0, 'board not loaded and its read failed')
+      await c.ev(() => { window.__hold = null; window.__t.engine.status = 'ready' })
       await c.ev(() => { window.__sdk.host.pluginDecisions = { get: () => ({ 'hermes-focus': false }) } })
       assert.equal(await tryOne({}), 0, 'plugin switched off')
       await c.ev(() => { window.__sdk.host.pluginDecisions = { get: () => ({ 'hermes-focus': true }) } })
@@ -1401,14 +1404,73 @@ async function step(name, fn) {
       const fresh = async o => { await c.ev(() => { document.querySelectorAll('.host-extra').forEach(e => e.remove()); window.__t.engine.rm.teardown(); window.__t.engine.rm.clearMiss(); window.__dbg.length = 0 }); await mOpen(c, o); await sleep(150); return miss() }
       assert.deepEqual(await fresh({ label: 'Tab actions' }), { attr: 'label-mismatch', lines: 1, trig: 0 })
       assert.deepEqual(await fresh({ group: 'not json' }), { attr: 'owner-unknown', lines: 1, trig: 0 })
-      await c.ev(() => { window.__t.engine.status = 'loading' })
-      assert.deepEqual(await fresh({}), { attr: 'not-ready', lines: 1, trig: 0 })
-      await c.ev(() => { window.__t.engine.status = 'ready' })
+      await c.ev(() => { window.__t.engine.status = 'loading'; window.__hold = x => x.path === '/desktop/state' })
+      assert.deepEqual(await fresh({}), { attr: null, lines: 0, trig: 0 }, 'board not loaded: silent while its read is out')
+      await c.ev(() => window.__calls.filter(x => x.held).forEach(x => x.rejectWith('503: down'))); await sleep(150)
+      assert.deepEqual(await miss(), { attr: 'not-ready', lines: 1, trig: 0 }, 'and the read failed')
+      await c.ev(() => { window.__hold = null; window.__t.engine.status = 'ready' })
       assert.deepEqual(await fresh({ marker: false, label: 'Elsewhere' }), { attr: null, lines: 0, trig: 0 }, 'a menu that is nobody\u2019s session menu: silent')
       assert.deepEqual(await fresh({}), { attr: null, lines: 0, trig: 1 }, 'a good menu: injected, no miss')
       await c.ev(() => { window.__t.engine.rm.miss('probe') }); assert.equal((await miss()).attr, 'probe')
       await c.ev(() => window.__disposers.forEach(f => f())); assert.equal((await miss()).attr, null, 'disposal clears it')
       await c.ev(() => { console.debug = window.__dbgOrig }); await c.close()
+    })
+
+    // Regression (2026-12-16): Focus > vanished from the session menu until the plugin was reloaded. The Desktop bumps the gateway
+    // activation epoch on every ensureGatewayForProfile() call (store/gateway.ts, the primary's no-op path included), the engine reset the
+    // board to 'loading' on that scope change and read it again ONLY while its pane was visible, and the menu needs a loaded board. The pane
+    // usually sits docked behind Sessions, so the board stayed 'loading' for good. Every other M case runs with the pane visible.
+    await step('M14 Focus > survives scope changes while the Focus pane is hidden (activation epoch moved, told or not; profile round trip)', async () => {
+      const c = await mk(); await mReady(c)
+      const [id] = await sessionIds(1)
+      assert.equal((await api('POST', '/desktop/items', { id, status: 'now' })).status, 201)
+      await c.ev(() => window.__t.engine.refresh(true)); await c.until(i => !!window.__t.engine.byId(i), id)
+      await c.ev(() => window.__t.engine.setVisible(false)) // docked behind Sessions: the usual case
+      const reopen = async () => { await c.ev(() => { document.querySelectorAll('.host-row,.host-group,[data-radix-popper-content-wrapper]').forEach(e => e.remove()); window.__t.engine.rm.teardown(); window.__t.engine.rm.clearMiss() }); await mOpen(c, { id }); await mTrig(c).waitFor({ timeout: 3000 }); return c.ev(() => ({ miss: document.documentElement.getAttribute('data-hf-menu-miss'), n: document.querySelectorAll('[data-hf-rm-trigger]').length })) }
+      // 1. the epoch moves and the engine is told (its subscription / the pane's nudge): the board reloads by itself, the row glyph data with it
+      await c.ev(() => { window.__epoch.v++; window.__t.engine.syncScope() })
+      await c.until(i => window.__t.engine.status === 'ready' && !!window.__t.engine.byId(i), id, 4000)
+      assert.deepEqual(await reopen(), { miss: null, n: 1 }, 'after a told epoch change')
+      await mTrig(c).click(); await mPanel(c).waitFor()
+      assert.equal(await c.ev(() => document.querySelector('[data-hf-choice=now]').getAttribute('aria-checked')), 'true', 'the submenu knows the chat is in Now')
+      // 2. the epoch moves and nobody tells the engine: the menu opening notices, loads the board and adds the item to that same menu
+      await c.ev(() => { window.__epoch.v++ })
+      assert.deepEqual(await reopen(), { miss: null, n: 1 }, 'after an untold epoch change')
+      // 3. a profile round trip while hidden
+      await c.switchProfile('B'); await c.switchProfile('A')
+      await c.until(() => window.__t.engine.status === 'ready', null, 4000)
+      assert.deepEqual(await reopen(), { miss: null, n: 1 }, 'after a profile round trip')
+      assert.equal((await mWrites(c)).length, 0)
+      await c.close()
+    })
+
+    await step('M15 a board whose read failed is read again when the session menu opens: still failing adds nothing (not-ready); back up, Focus > is added', async () => {
+      const c = await mk(); await mReady(c)
+      await c.ev(() => window.__t.engine.setVisible(false))
+      await c.ev(() => { window.__hold = x => x.path === '/desktop/state' })
+      const failHeld = () => c.ev(() => window.__calls.filter(x => x.held).forEach(x => x.rejectWith('503: backend restarting')))
+      await c.ev(() => { window.__epoch.v++; window.__t.engine.syncScope() })
+      await c.until(() => window.__calls.some(x => x.held), null, 4000); await failHeld()
+      await c.until(() => window.__t.engine.status === 'error', null, 4000)
+      // the server is still down when the menu opens: one read is tried, it fails, nothing is added and the reason is recorded
+      const before = await c.ev(() => window.__calls.length)
+      await mOpen(c)
+      await c.until(() => window.__calls.some(x => x.held), null, 4000); await failHeld(); await sleep(200)
+      assert.deepEqual(await c.ev(() => ({ n: document.querySelectorAll('[data-hf-rm-trigger]').length, miss: document.documentElement.getAttribute('data-hf-menu-miss') })), { n: 0, miss: 'not-ready' })
+      assert.equal(await c.ev(b => window.__calls.slice(b).filter(x => x.path === '/desktop/state').length, before), 1, 'one read per opening, no retry loop')
+      // the server is back: the next opening reads the board and adds Focus >
+      await c.ev(() => { window.__hold = null; document.querySelectorAll('.host-row,[data-radix-popper-content-wrapper]').forEach(e => e.remove()); window.__t.engine.rm.teardown() })
+      await mOpen(c); await mTrig(c).waitFor({ timeout: 3000 })
+      assert.equal(await c.ev(() => document.documentElement.getAttribute('data-hf-menu-miss')), null)
+      assert.equal(await c.ev(() => window.__t.engine.status), 'ready')
+      // the 30 s tick reads a hidden board only when it is not loaded; a loaded hidden board is left alone
+      const reads = () => c.ev(() => window.__calls.filter(x => x.path === '/desktop/state').length)
+      let n0 = await reads(); await c.ev(() => window.__t.engine.tick()); await sleep(200)
+      assert.equal(await reads(), n0, 'hidden and loaded: no read')
+      await c.ev(() => { window.__t.engine.status = 'error' }); n0 = await reads(); await c.ev(() => window.__t.engine.tick())
+      await c.until(() => window.__t.engine.status === 'ready', null, 4000)
+      assert.equal(await reads(), n0 + 1, 'hidden and not loaded: one read, and it recovers')
+      await c.close()
     })
 
     await step('D1 every visible card with a live chat has exactly one dot in the host\'s 14 px row lead; a deleted chat has none and keeps its lead', async () => {

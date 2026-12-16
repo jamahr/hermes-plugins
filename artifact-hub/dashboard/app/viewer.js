@@ -5,6 +5,7 @@ import { markdownEl } from "./markdown.js";
 import { openItemMenu, applyInstallMeta, resetInstallMeta, shareSheet, installSheet, restoreVersion, errorBlock } from "./menu.js";
 import { openDeliverableMenu, pagesLabel } from "./deliverables.js";
 import { openSheet, closePopover, openPopover, placeNear, toast, isPhone, isWide } from "./ui.js";
+import { flagScreen, flagAvailable } from "./flag.js";
 const isNarrow = () => window.matchMedia("(max-width: 820px)").matches;   // keep in step with the @media (max-width: 820px) .cfoot rules in app.css
 
 const POLL_MS = 3000;
@@ -85,7 +86,8 @@ export function mountViewer(root, app, id, params, dctx) {
   // It is a flex row of the viewer (not an overlay), so the frame is shorter by its height and the end of the page is never covered.
   const footComment = h("button", { class: "btn primary cfoot-comment", type: "button", "data-act": "comment-bar", "aria-pressed": "false" }, ic("comment", 20), h("span", { class: "cfoot-label", text: "Comment" }), h("span", { class: "cfoot-badge", hidden: true }));
   const footThreads = h("button", { class: "btn cfoot-threads", type: "button", "data-act": "threads-bar", text: "Threads" });
-  const footIdle = h("div", { class: "cfoot-idle" }, footComment, footThreads);
+  const footMore = h("button", { class: "btn cfoot-more", type: "button", "data-act": "more-bar", "aria-label": "More actions", "aria-haspopup": "menu", html: icon("more") });   // the same menu as the top bar's ⋯
+  const footIdle = h("div", { class: "cfoot-idle" }, footComment, footThreads, footMore);
   const cfoot = h("div", { class: "cfoot", role: "region", "aria-label": "Comment" }, footIdle, cbar);
   const view = h("div", { class: "viewer" + (S.min ? " min" : "") }, bar, pagesBar, banners, body, cfoot);
   root.replaceChildren(view);
@@ -856,13 +858,18 @@ export function mountViewer(root, app, id, params, dctx) {
       navigate: app.navigate,
       changed: (it) => { S.item = Object.assign({}, S.item, it); applyInstallMeta(S.item); paintBar(); if (S.del) refreshDel(); },
       refresh: () => { tick(true); S.latestSeen = S.item.current_version; setFrame(true); refreshThreads(); toast("Refreshed"); },
+      flag: flagOK ? () => flagScreen({ kind: "item", id, title: S.item.title, frame, protocol: "item", version: S.version || S.item.current_version, dataTime: S.item.updated_at }) : undefined,
       rename: multi() ? undefined : startRename,   // several pages: the bar's title is the deliverable's, so a page renames in a sheet
       moved: (d) => app.navigate(deliverableHash(d.id, id), true),
       removed: () => app.navigate(multi() ? deliverableHash(S.del.id) : "#/", true),
       restoredTo: () => app.navigate("#/a/" + encodeURIComponent(id), true),
     };
   }
-  moreBtn.addEventListener("click", () => { if (S.item) openItemMenu(moreBtn, Object.assign(ctxFor(), { restored: () => app.navigate("#/a/" + encodeURIComponent(id), true) })); });
+  let flagOK = false;
+  flagAvailable().then((ok) => { flagOK = ok; });   // false on a server without the screen-feedback route: the menu item stays hidden
+  const openMore = (anchor) => { if (S.item) openItemMenu(anchor, Object.assign(ctxFor(), { restored: () => app.navigate("#/a/" + encodeURIComponent(id), true) })); };
+  moreBtn.addEventListener("click", () => openMore(moreBtn));
+  footMore.addEventListener("click", () => openMore(footMore));
   shareBtn.addEventListener("click", () => { if (S.item) shareSheet(ctxFor()); });
   presentBtn.addEventListener("click", () => present(!S.presenting));
 

@@ -52,6 +52,20 @@ A page that asks for decisions (a design study, a plan with options) can carry i
 - **Not on:** archived pages, an old version of a page (the viewer refuses), and in comment mode the form's own clicks are comment picks (turn comment mode off to answer).
 - **Tests:** `tests/test_decisions.py` (route), `python3 tests/decisions_e2e.py` (real Chromium, Desktop mouse + phone touch; `--bridge PATH` proves it fails on another bridge).
 
+## Space feedback and Space pages
+
+- **Feedback.** A Space page can ask the viewer to record a Dismiss, Restore or a standing rule: `window.space.feedback({kid, action, item_id, sig, scope, note, label})` returns a Promise for `{ok}` or `{ok: false, error}`. It exists only when the Space's space.json has `"feedback": true` and this server has the route (`POST /spaces/<id>/feedback`). Events land in `<space>/feedback.jsonl` (append-only, mode 600); the Space's collector reads them, and the render payload carries the newest 1000 as `SPACE.feedback`. Scopes: `item`, `app:<name>`, `new_app:<name>`, `notice:<id>`; a note is at most 500 characters.
+- **Space pages.** Every Space has its own entry page at `app/s/<id>/index.html` with its own icon, name and manifest, so an iPhone home-screen icon is that Space's, not the hub's. Regenerate with `python3 tests/webapp/make_space_pages.py` after adding a Space (the test `tests/test_space_pages.py` fails until you do). On a phone, add the Space to the Home Screen from that page (opening it from the hub list takes you there).
+- **Phone toolbar.** At <= 820 px a Space shows its title, a Refresh icon and a more menu (Versions, Ask).
+
+## "This screen isn't working"
+
+Every artifact page, Desk page and Space has a **⋯** menu whose first item is **This screen isn't working** (on a phone the artifact view also has a ⋯ in its sticky footer). It opens a sheet with one text box, four optional reasons and Send. Sent with it: which screen, what was open (tab, sheet, scroll), the size and theme, the data time and a picture the server redraws from a cleaned copy of the page. Nothing leaves the server.
+
+- Where it lands: the screen's own `FEEDBACK.md` (one numbered entry, his words verbatim, status open) and `<folder>/feedback/<stamp>/{capture.json, screen.html, screen.png}`; one line goes to `<feedback root>/outbox.jsonl`, which the COO heartbeat gate turns into a `screen_feedback` item (existing wake path, no new job).
+- Which log: `<feedback root>/routes.json` (not in this repo): `{"spaces": {"<space id>": {"log_dir": "<folder under the projects root>", "surface": "<name>"}}, "items": [{"id" | "match": "<regex>", "log_dir": ...}], "default": {"log_dir": ..., "capture_dir": ..., "surface": ...}}`. A page with no entry uses its hub project's folder; then `default`; then `<feedback root>/inbox`.
+- A page's own scripts never see the request: the bridge answers a `snapshot-request` only from its parent window, with the request's id.
+
 ## Limits
 
 Prototype, not independently security audited. Desktop documents use sandboxed frames, and comments open in the web viewer. Relative assets that exceed the inline limit may not display. The dashboard authenticates plugin API routes; do not expose them outside its authenticated mount. Configure the public base URL for your installation before sharing links.

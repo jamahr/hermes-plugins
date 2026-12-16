@@ -120,12 +120,22 @@ def mount_spaces(app, spaces_root: Path):
     def reset_spaces():
         """Test-only: set aside the copy's asks/ and jobs/ (renamed, not deleted) so each journey starts with no approvals or answers."""
         moved = []
+        fb = target / "feedback.jsonl"
+        if fb.is_file():
+            fb.rename(target / f"feedback.jsonl.{time.time_ns()}")
+            moved.append("feedback.jsonl")
         for name in ("asks", "jobs"):
             d = target / name
             if d.is_dir():
                 d.rename(target / f"{name}.{time.time_ns()}")
                 moved.append(name)
         return {"ok": True, "moved": moved}
+
+    @app.get("/__harness/spaces/feedback")
+    def spaces_feedback_lines():
+        """Test-only: the feedback log the copy has written (the journeys prove a write reached the file, or that a refusal wrote nothing)."""
+        f = target / "feedback.jsonl"
+        return {"lines": f.read_text().splitlines() if f.is_file() else [], "mode": (f.stat().st_mode & 0o777) if f.is_file() else None}
 
     return api
 

@@ -1,5 +1,6 @@
 // Browser host for Hermes Spaces. The artifact is always an opaque-origin frame.
 import { renderMarkdown } from './markdown.js';
+import { flagScreen, flagAvailable, FLAG_LABEL } from './flag.js';
 
 const STYLE = `
 .sp-root {
@@ -62,6 +63,31 @@ const STYLE = `
 .sp-root .sp-dialog h2 { margin-top: 0; font-size: 18px; }
 .sp-root .sp-dialog .sp-actions { justify-content: flex-end; margin-top: 15px; }
 .sp-root .sp-link { color: var(--accent); }
+.sp-root .sp-bar { position: relative; }
+.sp-root .sp-more, .sp-root .sp-ico { display: none; }
+/* \u22ef is shown at every width once the server has the "This screen isn't working" route; Versions and Ask sit in it only on phone widths */
+.sp-root .sp-more.sp-flagged { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 8px; }
+.sp-root .sp-menu button { white-space: nowrap; }
+.sp-root .sp-menu .sp-narrow-only { display: none; }
+.sp-root .sp-menu {
+  position: absolute; right: 8px; top: 100%; z-index: 6; min-width: 170px; display: flex; flex-direction: column; padding: 4px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px #0003;
+}
+.sp-root .sp-menu[hidden], .sp-root .sp-menu-scrim[hidden] { display: none; }
+.sp-root .sp-menu-scrim { position: absolute; inset: 0; z-index: 5; background: transparent; }
+.sp-root .sp-menu button { min-height: 44px; text-align: left; border: 0; background: transparent; padding: 8px 12px; }
+.sp-root .sp-menu button:hover { background: var(--bg); }
+/* Phone and tablet: only the title and a Refresh icon stay in the toolbar; Versions and Ask live under the \u22ef menu, and the
+   "Approval jobs (0)" line is hidden until there is a job to show. Wider screens keep every button. */
+@media (max-width: 820px) {
+  .sp-root .sp-wide { display: none; }
+  .sp-root .sp-lbl { display: none; }
+  .sp-root .sp-ico { display: inline; font-size: 20px; line-height: 1; }
+  .sp-root .sp-more { display: inline-flex; align-items: center; justify-content: center; }
+  .sp-root .sp-menu .sp-narrow-only { display: flex; align-items: center; }
+  .sp-root .sp-bar .sp-refresh, .sp-root .sp-bar .sp-more { min-width: 44px; min-height: 44px; padding: 0 8px; }
+  .sp-root .sp-status.sp-quiet { display: none; }
+}
 @media (max-width: 700px) {
   .sp-root .sp-main { position: relative; }
   .sp-root .sp-panel { position: absolute; inset: 0; width: 100%; max-width: none; z-index: 2; border: 0; }
@@ -222,12 +248,50 @@ export async function mountSpace(el, spaceId, ctx) {
       list.textContent = err(e);
     }
   };
-  bar.append(
-    title,
-    button('Versions', versions),
-    button('Refresh', () => { frame.src = renderUrl(); pollJobs(); }),
-    button('Ask', toggle),
-  );
+  const reloadFrame = () => { frame.src = renderUrl(); pollJobs(); };
+  const wide = (b) => { b.classList.add('sp-wide'); return b; };
+  const refreshBtn = button('', reloadFrame);
+  refreshBtn.classList.add('sp-refresh');
+  refreshBtn.title = 'Refresh';
+  refreshBtn.setAttribute('aria-label', 'Refresh');
+  refreshBtn.append(make('span', 'sp-lbl', 'Refresh'), make('span', 'sp-ico', '\u21bb'));
+  const menu = make('div', 'sp-menu');
+  menu.hidden = true;
+  menu.setAttribute('role', 'menu');
+  const moreBtn = button('\u22ef', () => { setMenu(menu.hidden); });
+  moreBtn.classList.add('sp-more');
+  moreBtn.title = 'More';
+  moreBtn.setAttribute('aria-label', 'More');
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  // an invisible cover while the menu is open: a tap on the page (a frame, which never bubbles a click to this document) closes it
+  const menuScrim = make('div', 'sp-menu-scrim');
+  menuScrim.hidden = true;
+  menuScrim.addEventListener('click', () => setMenu(false));
+  function setMenu(open) {
+    menu.hidden = !open;
+    menuScrim.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+  }
+  const menuItem = (text, fn) => {
+    const b = button(text, () => { setMenu(false); fn(); });
+    b.setAttribute('role', 'menuitem');
+    return b;
+  };
+  const narrowOnly = (b) => { b.classList.add('sp-narrow-only'); return b; };
+  menu.append(narrowOnly(menuItem('Versions', versions)), narrowOnly(menuItem('Ask', toggle)));
+  // "This screen isn't working": first in the same menu, only where the server has the route (an older server answers 404)
+  flagAvailable(ctx.renderBase).then((ok) => {
+    if (!ok || !active) return;
+    menu.prepend(menuItem(FLAG_LABEL, () => flagScreen({ kind: 'space', id: spaceId, title: space.title || spaceId, frame, protocol: 'space', apiBase: ctx.renderBase, hash: '#/s/' + spaceId })));
+    moreBtn.classList.add('sp-flagged');
+  });
+  const onDocClick = (e) => { if (!menu.hidden && !menu.contains(e.target) && e.target !== moreBtn) setMenu(false); };
+  const onDocKey = (e) => { if (e.key === 'Escape' && !menu.hidden) { setMenu(false); moreBtn.focus(); } };
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKey);
+  bar.append(title, wide(button('Versions', versions)), refreshBtn, wide(button('Ask', toggle)), moreBtn, menu);
+  root.append(menuScrim);
 
   function dialog(heading, onClose = () => {}) {
     const overlay = make('div', 'sp-overlay');
@@ -328,6 +392,7 @@ export async function mountSpace(el, spaceId, ctx) {
       details.append(make('p', '', [j.state, j.fix || j.title || j.id, j.error || j.result].filter(Boolean).join(' · ')));
     }
     status.append(details);
+    status.classList.toggle('sp-quiet', !approval && !jobs.length);   // phone: nothing to show, so no line
   }
 
   async function pollJobs() {
@@ -415,6 +480,44 @@ export async function mountSpace(el, spaceId, ctx) {
     cancelButton.focus();
   }
 
+  // ---------- feedback from the Space document: Dismiss, Restore, standing rules ----------
+  // The page may only ask. Everything is checked here again (and by the route): known fields, exact shapes, caps.
+  const FB_ACTIONS = ['dismiss', 'restore', 'rule_add', 'rule_remove'];
+  const FB_ITEM = /^[a-z]{2,3}-[a-z_]{1,24}-[0-9a-f]{10}$/, FB_SIG = /^[A-Za-z0-9:._|+-]{0,40}$/;
+  const FB_SCOPE = /^(item|app:[a-z0-9._+-]{1,60}|new_app:[a-z0-9._+-]{1,60}|notice:[a-z0-9._+-]{1,80})$/;
+  let feedbackBusy = 0;
+  function cleanFeedback(p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return 'bad request';
+    const out = {};
+    if (typeof p.kid !== 'string' || !p.kid || p.kid.length > 40) return 'bad kid';
+    out.kid = p.kid;
+    if (!FB_ACTIONS.includes(p.action)) return 'bad action';
+    out.action = p.action;
+    for (const k of Object.keys(p)) if (!['kid', 'action', 'item_id', 'sig', 'scope', 'note', 'label'].includes(k)) return 'unknown field ' + String(k).slice(0, 20);
+    if (p.item_id !== undefined) { if (typeof p.item_id !== 'string' || !FB_ITEM.test(p.item_id)) return 'bad item'; out.item_id = p.item_id; }
+    if (p.sig !== undefined) { if (typeof p.sig !== 'string' || !FB_SIG.test(p.sig)) return 'bad signature'; out.sig = p.sig; }
+    if (p.scope !== undefined) { if (typeof p.scope !== 'string' || !FB_SCOPE.test(p.scope)) return 'bad scope'; out.scope = p.scope; }
+    if (p.note !== undefined) { if (typeof p.note !== 'string' || p.note.length > 500) return 'the note is longer than 500 characters'; out.note = p.note; }
+    if (p.label !== undefined) { if (typeof p.label !== 'string' || p.label.length > 140) return 'label too long'; out.label = p.label; }
+    out.source = window.matchMedia('(max-width: 820px)').matches ? 'phone' : 'desktop';
+    return out;
+  }
+  async function sendFeedback(d) {
+    const answer = (ok, error) => { frame.contentWindow?.postMessage({ type: 'hermes-space-feedback-reply', requestId: d.requestId, ok, error: error || '' }, '*'); };
+    const body = cleanFeedback(d.payload);
+    if (typeof body === 'string') { answer(false, body); return; }
+    if (feedbackBusy >= 5) { answer(false, 'Too many saves at once. Try again.'); return; }
+    feedbackBusy += 1;
+    try {
+      await ctx.fetchJSON(ctx.renderBase + '/spaces/' + encodeURIComponent(spaceId) + '/feedback', { method: 'POST', body });
+      answer(true);
+    } catch (e) {
+      answer(false, err(e));
+    } finally {
+      feedbackBusy -= 1;
+    }
+  }
+
   // ---------- messages from the Space document (only from our own frame) ----------
   function onMessage(e) {
     if (!active || e.source !== frame.contentWindow || !e.data || typeof e.data !== 'object'
@@ -432,6 +535,8 @@ export async function mountSpace(el, spaceId, ctx) {
       panel.hidden = false;
       input.value = d.prompt.slice(0, 1500);
       input.focus();
+    } else if (d.type === 'hermes-space-feedback' && typeof d.requestId === 'string' && d.requestId.length <= 100) {
+      sendFeedback(d);
     } else if (d.type === 'hermes-space-ready') {
       postJobs();
     } else if (d.type === 'hermes-space-open') {
@@ -471,6 +576,8 @@ export async function mountSpace(el, spaceId, ctx) {
       active = false;
       for (const t of timers) clearTimeout(t);
       window.removeEventListener('message', onMessage);
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onDocKey);
       root.remove();
     },
   };

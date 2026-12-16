@@ -4,8 +4,9 @@ import { api, exportUrl, viewerUrl, manifestUrl, iconUrl, loginUrl } from "./api
 import { openSheet, openPopover, closePopover, confirmSheet, toast, isPhone, copyText } from "./ui.js";
 import qrcode from "./vendor/qrcode.js";
 import { moveToSheet, splitOut, setCover } from "./deliverables.js";
+import { FLAG_LABEL } from "./flag.js";
 
-// ctx: { item, where: "hub"|"viewer", version, navigate(hash), changed(item), refresh(), rename?(), removed(item) }
+// ctx: { item, where: "hub"|"viewer", version, navigate(hash), changed(item), refresh(), rename?(), removed(item), flag?() }  (flag: the viewer sets it when the server has the screen-feedback route)
 
 export function openItemMenu(anchor, ctx) {
   const build = (root, { close, reposition }) => {
@@ -31,7 +32,10 @@ export function openItemMenu(anchor, ctx) {
       }
       // on a phone the sheet header already says "Edited 18 min ago"; don't say it twice
       if (!isPhone()) root.append(h("div", { class: "mhead", text: edited(it.updated_at) || "Edited" }));
-      root.append(
+      // DOM append() turns a literal null into the text "null" (it showed between "Move to…" and "Move to project…"): drop the absent items first
+      root.append(...[
+        ctx.flag ? item("flag", FLAG_LABEL, run(() => ctx.flag()), null, "mi-flag") : null,
+        ctx.flag ? h("div", { class: "mdiv" }) : null,
         item("share", "Share", run(() => shareSheet(ctx))),
         item("activity", "Activity", run(() => activitySheet(ctx))),
         item("download", "Export", () => { view = "export"; render(); reposition(); }, h("span", { class: "mi-chev", html: icon("chevron") })),
@@ -50,7 +54,7 @@ export function openItemMenu(anchor, ctx) {
         item("folder", "Move to project…", run(() => moveSheet(ctx))),
         item("refresh", "Refresh", run(() => ctx.refresh && ctx.refresh())),
         item("feedback", "Give feedback", run(() => feedbackSheet(ctx))),
-        item("archive", "Archive", run(() => archive(ctx)), null, "danger"));
+        item("archive", "Archive", run(() => archive(ctx)), null, "danger")].filter(Boolean));
     }
     render();
   };

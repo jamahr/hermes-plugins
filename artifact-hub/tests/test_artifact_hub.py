@@ -878,7 +878,7 @@ class TestAgentSide(Base):
 
 class TestSpacesRender(Base):
     STUB = (
-        "def render_space_document(space_id, theme='light', seen=None):\n"
+        "def render_space_document(space_id, theme='light', seen=None, feedback_route=False):\n"
         "    if space_id == 'missing': raise KeyError(space_id)\n"
         "    if space_id == 'bad': raise ValueError('nope')\n"
         "    return f'<!doctype html><title>{space_id}</title><p>{theme}|{seen}</p>'\n")

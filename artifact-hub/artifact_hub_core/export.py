@@ -468,8 +468,11 @@ class _CDP:
                 self._handle(d)
 
 
-def _run_chrome(doc: bytes, kind: str, size, idle: float, csp: str) -> bytes:
-    """kind 'png' or 'pdf'. Serves ``doc`` from an ephemeral server and loads it in a locked-down Chromium."""
+def _run_chrome(doc: bytes, kind: str, size, idle: float, csp: str, extra: dict | None = None) -> bytes:
+    """kind 'png' or 'pdf'. Serves ``doc`` from an ephemeral server and loads it in a locked-down Chromium.
+    ``extra`` (screen-feedback pictures): ``dark`` emulates prefers-color-scheme: dark; ``js`` is a constant expression built by this
+    module (never page text) that runs through DevTools after load; ``clip`` = (x, y) is the top-left of the screenshot."""
+    extra = extra or {}
     chrome = chrome_path()
     if not chrome:
         raise Refused("no_browser", "headless Chromium is not installed on this server", 501)
@@ -509,14 +512,18 @@ def _run_chrome(doc: bytes, kind: str, size, idle: float, csp: str) -> bytes:
                 c.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}, sess)
                 c.call("Page.enable", session=sess)
                 c.call("Emulation.setDeviceMetricsOverride", {"width": size[0], "height": size[1], "deviceScaleFactor": 1, "mobile": False}, sess)
+                if extra.get("dark"):
+                    c.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": "dark"}]}, sess)
                 c.call("Page.navigate", {"url": server.url}, sess, wait_for="Page.loadEventFired")
                 c.call("Runtime.evaluate", {"expression": "document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true",
                                             "awaitPromise": True, "timeout": 8000}, sess)
+                if extra.get("js"):
+                    c.call("Runtime.evaluate", {"expression": extra["js"], "timeout": 4000}, sess)
                 c.sleep(idle)
                 if kind == "pdf":
                     r = c.call("Page.printToPDF", {"printBackground": True, "displayHeaderFooter": False}, sess)
                 else:
-                    r = c.call("Page.captureScreenshot", {"format": "png", "clip": {"x": 0, "y": 0, "width": size[0], "height": size[1], "scale": 1}}, sess)
+                    r = c.call("Page.captureScreenshot", {"format": "png", "clip": {"x": extra.get("clip", (0, 0))[0], "y": extra.get("clip", (0, 0))[1], "width": size[0], "height": size[1], "scale": 1}}, sess)
                 out = base64.b64decode(r["data"])
                 if not out:
                     raise Refused("export_failed", "the browser produced no output", 502)
@@ -534,6 +541,16 @@ def _run_chrome(doc: bytes, kind: str, size, idle: float, csp: str) -> bytes:
                     proc.stderr.close()
             if prof:
                 shutil.rmtree(prof, ignore_errors=True)
+
+
+def render_snapshot_png(doc: bytes, size, dark: bool, scroll, csp: str) -> bytes:
+    """Screen-feedback picture: ``doc`` is a sanitized copy of what a page showed. Drawn with scripts OFF (``csp`` has script-src 'none'
+    and no allow-scripts), so nothing in the copy can run. The page scroll and each scrolled inner box (``data-ah-scroll``, an integer
+    the copy carries) are applied through DevTools with a fixed expression: page text is never evaluated."""
+    sx, sy = int(scroll[0]), int(scroll[1])
+    js = ("(()=>{try{document.querySelectorAll('[data-ah-scroll]').forEach(e=>{const n=parseInt(e.getAttribute('data-ah-scroll'),10);"
+          "if(n>0)e.scrollTop=n});window.scrollTo(%d,%d)}catch(e){}return 1})()") % (sx, sy)
+    return _run_chrome(doc, "png", size, CAPTURE_IDLE, csp, {"dark": dark, "js": js, "clip": (sx, sy)})
 
 
 def render_file(snapshot: bytes, src_dir: Path | None, kind: str, size=(1280, 800)) -> bytes:

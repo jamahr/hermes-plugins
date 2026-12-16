@@ -30,7 +30,7 @@ You need Hermes Desktop connected to a Hermes backend that you can restart. Deve
 
 1. In Hermes Desktop open **Capabilities → Plugins → Install from Git**.
 2. In the single repository field enter `jamahr/hermes-plugins/hermes-focus` (equivalently `https://github.com/jamahr/hermes-plugins#hermes-focus`). The segment after the repository is the subdirectory; there is no separate subdirectory field.
-3. Review the unverified plugin. In Hermes Desktop 1.0.0 the dialog lists **Agent plugin** (the server half with the state file and API) and **Desktop UI** (the tab on your Mac) under "This package includes" and installs both; there is no checkbox to leave one out. If either half is already installed, open **Advanced** and turn on **Force reinstall (replace if already installed)**, which replaces the server copy with this version too.
+3. Review the unverified plugin, select **both** targets (**Desktop UI**, the tab on your Mac, and **Agent plugin**, the server half with the state file and API), then install. If the server half is already installed, uncheck **Agent plugin** and do not force-reinstall it.
 4. Enable **Focus** in the Desktop UI column and enable the agent plugin for your profile, then restart the process that hosts the Hermes dashboard API (the dashboard or gateway process you normally run; it is the one that serves `/api/plugins/...`) once so the new Python code loads. The settings file is read on every request and needs no restart.
 5. The **FOCUS** tab appears next to BOTS (classic shell). In the redesigned **Portal** shell of Hermes Desktop 1.0.0 there is no tab strip beside Chats, so Focus gets its own **Focus** row in the left rail instead (see [Desktop 1.0.0 (Portal shell)](#desktop-100-portal-shell)). Right-click the tab strip to hide or show the tab. Press **+** to add a first chat. Summaries are off; the tab says so once, at the top.
 
@@ -190,7 +190,7 @@ node tests/e2e/visual.cjs --width 320       # seeded visual states, geometry and
 node tests/e2e/dot.cjs                      # 11 steps: the real SessionStatusDot in every card (unread and read driven through the SDK), title x equal to a Sessions row's, icon alignment, drag, collapse, Undo, hover vs keyboard focus, no console errors; also --dark, --touch
 node tests/e2e/extras.cjs                   # widths 240 to 360 (palette and Sessions-glyph steps need real sessions)
 node tests/e2e/extras.cjs --touch           # touch hold-drag and swipe
-node tests/renderer/renderer.cjs            # 81 cases (incl. the Portal rail row, P1-P4): the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates, and the status-dot hand-over with a stubbed dot and React (also run by pytest)
+node tests/renderer/renderer.cjs            # 86 cases (incl. the Portal rail row, P1-P4, and Focus › surviving scope changes while the pane is hidden, M14-M15): the checkout's own plugin.js in a browser page on a stubbed host: scope changes, Undo, retries, dates, and the status-dot hand-over with a stubbed dot and React (also run by pytest)
 tests/e2e/run_all.sh                        # all of the above in order (both widths, light and dark): 14 suites
 node tests/e2e/shoot.cjs /tmp/focus-pictures   # remake the pictures in docs/images/ from the fixture
 node scripts/make_cover.cjs                 # remake docs/cover.png (1280x640 social-preview card; needs CHROME_BIN)

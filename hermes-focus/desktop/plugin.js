@@ -468,8 +468,14 @@ class Focus {
     if (this.rm) this.rm.restart() // the Focus > item injected into the Desktop's session menu belongs to the old scope
     this.emit(); this.render()
     if (had) this.say('Focus switched profile; nothing was changed.')
-    if (this.visible) this.refresh()
+    // Read the new scope's board now, visible or not: the session menu's Focus > item and the Sessions row glyphs need it, and the pane
+    // usually sits hidden behind Sessions. (The Desktop bumps the activation epoch on every ensureGatewayForProfile call, so this runs
+    // often; reading only while visible left the board 'loading' for good and Focus > gone until a plugin reload.)
+    this.refresh()
   }
+  // Periodic / window-focus refresh: always while the pane is shown, and whenever the board is not loaded (a scope change or a failed
+  // read while hidden), so nothing that depends on it stays dark.
+  tick() { this.syncScope(); if ((this.visible || this.status !== 'ready') && document.visibilityState !== 'hidden') this.refresh() }
   // The read in flight and everyone waiting on it belong to ONE scope generation; a new scope starts with no cycle, and the old
   // cycle's waiters are answered (false) exactly once, here, and never again by the old read when it finally settles.
   settleCycle() { const c = this.cyc; this.cyc = null; if (c) { const w = c.waiters; c.waiters = []; c.dead = true; w.forEach(f => f(false)) } }
@@ -1504,15 +1510,27 @@ class RowMenu {
     } catch (_) { /* nothing to report to */ }
   }
   clearMiss() { try { document.documentElement.removeAttribute('data-hf-menu-miss') } catch (_) { /* nothing to clear */ } }
-  eligible() {
+  // Everything but the board itself: the engine is alive, the plugin is on and the scope is fully known.
+  usable() {
     const en = this.en
     if (en.dead || !SUPPORTED) return false
     en.syncScope() // the engine's own view of the scope must be the live one before its status is believed
-    if (en.status !== 'ready') return false
     const d = atomGet(host.pluginDecisions); if (d && typeof d === 'object' && d[ID] === false) return false // the plugin switched off in Settings
     return !!boardScope() && epochNow() >= 0
   }
-  consider(node, tries) {
+  eligible() { return this.usable() && this.en.status === 'ready' }
+  // The board is not loaded (its scope moved, or its last read failed): read it now and look at the same menu once more when the read
+  // settles. One read per opening; a board that still cannot be read leaves the menu alone and says so (not-ready).
+  load(node, again) {
+    if (again) return this.miss('not-ready')
+    const en = this.en, gen = en.gen, cyc = en.cyc
+    // a read of this scope already in flight (the scope change's own) is waited on, not doubled
+    const read = cyc && cyc.gen === gen && !cyc.dead ? new Promise(res => cyc.waiters.push(res)) : en.refresh(true)
+    Promise.resolve(read).then(() => {
+      if (!en.dead && this.mo && en.gen === gen && node.isConnected && !this.cur) this.consider(node, 0, true)
+    }, () => { /* never into the host */ })
+  }
+  consider(node, tries, again) {
     try {
       if (this.cur) { if (this.cur.menu.isConnected) return; this.teardown() }
       const menu = node.matches('[role=menu]') ? node : node.querySelector('[role=menu]')
@@ -1525,7 +1543,8 @@ class RowMenu {
       const label = menu.getAttribute('aria-label') || ''
       if (!row) return this.miss(marked ? 'no-single-open-row' : 'no-marked-row', label)
       if (!this.labelOk(menu, row)) return this.miss('label-mismatch', label)
-      if (!this.eligible()) return this.miss('not-ready')
+      if (!this.usable()) return this.miss('not-ready')
+      if (this.en.status !== 'ready') return this.load(node, again)
       const ids = new Set(Array.from(row.querySelectorAll('[data-hf-sid]')).map(m => m.getAttribute('data-hf-sid'))); if (ids.size !== 1) return this.miss('row-marker')
       const id = Array.from(ids)[0]; if (!id) return this.miss('row-marker')
       const own = this.ownerOf(row, id); if (own.kind === 'unknown') return this.miss('owner-unknown')
@@ -1805,8 +1824,8 @@ export default {
     const add = (t, ty, fn, o) => ctx.addEventListener(t, ty, fn, o)
     add(document, 'keydown', e => { if (e.key === 'Escape') mine.onEscape(e) }, true)
     add(document, 'pointerdown', e => mine.onDocPointerDown(e), true)
-    add(window, 'focus', () => { if (mine.visible) mine.refresh() })
-    ctx.setInterval(() => { mine.syncScope(); if (mine.visible && document.visibilityState !== 'hidden') mine.refresh() }, 30000)
+    add(window, 'focus', () => { if (mine.visible || mine.status !== 'ready') mine.refresh() })
+    ctx.setInterval(() => mine.tick(), 30000)
     ctx.onDispose(() => { un.forEach(f => { try { f() } catch (_) { /* gone */ } }); mine.destroy(); style.remove(); if (engine === mine) engine = null })
     mine.rm.start()
     mine.refresh()

@@ -13,6 +13,8 @@ from . import htmlscan, paths
 from .paths import Refused
 
 BRIDGE_JS = (Path(__file__).with_name("bridge.js")).read_text(encoding="utf-8")
+# Answers the hub page's "This screen isn't working" request for a cleaned copy of what the frame shows (screen_feedback.py).
+SNAPSHOT_JS = (Path(__file__).with_name("snapshot.js")).read_text(encoding="utf-8")
 
 # Sandbox: scripts, popups, modals, forms, downloads; NEVER allow-same-origin.
 SANDBOX = "sandbox allow-scripts allow-popups allow-modals allow-forms allow-downloads"
@@ -242,7 +244,7 @@ def compose(snapshot: bytes, item_id: str, src_dir: Path | None, for_export: boo
             edits.append((0, 0, "<head>" + head_bits + "</head>"))
     script = ""
     if not capture:
-        script = "<script data-artifact-hub=\"bridge\">" + BRIDGE_JS.replace("</script", "<\\/script") + "</script>"
+        script = "<script data-artifact-hub=\"bridge\">" + (SNAPSHOT_JS + "\n" + BRIDGE_JS).replace("</script", "<\\/script") + "</script>"
         idx = -1
         for m in re.finditer(r"</body>", html, re.I):
             idx = m.start()

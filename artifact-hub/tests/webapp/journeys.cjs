@@ -3,6 +3,7 @@
 const { parseArgs, run } = require("./lib.cjs");
 const fs = require("fs");
 
+const FLAG = "This screen isn't working";   // first item of the item menu when the server has the screen-feedback route (the harness does)
 const LABELS = ["Share", "Activity", "Export", "Copy link", "Pop out", "Open in web", "Pin", "Install as app", "Rename", "Edit thumbnail", "Duplicate", "Move to…", "Move to project…", "Refresh", "Give feedback", "Archive"];
 const PNG1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -391,9 +392,9 @@ add("menu", "menu", async (T) => {
   await openMenu(T);
   const labels = (await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((s) => s.trim());
   const norm = labels.map((l) => (l === "Unpin" ? "Pin" : l));
-  await T.check("menu labels and order exact", JSON.stringify(norm) === JSON.stringify(LABELS), JSON.stringify(labels));
+  await T.check("menu labels and order exact", JSON.stringify(norm) === JSON.stringify([FLAG, ...LABELS]), JSON.stringify(labels));
   await T.expect("header line 'Edited … ago'", async () => /^Edited (.*ago|just now)$/.test((await T.page.locator(T.phone ? ".sheet-menu .sheet-title" : ".mhead").textContent()).trim()));
-  await T.expect("divider after Open in web", async () => await T.page.evaluate(() => { const m = [...document.querySelectorAll(".mdiv")]; return m.length === 1 && m[0].previousElementSibling.textContent.includes("Open in web"); }));
+  await T.expect("divider after Open in web", async () => await T.page.evaluate(() => { const m = [...document.querySelectorAll(".mdiv")]; return m.length === 2 && m[0].previousElementSibling.textContent.includes("This screen isn't working") && m[1].previousElementSibling.textContent.includes("Open in web"); }));
   await T.shot("menu-open");
   await menuClick(T, "Export");
   await T.expect("Export submenu: HTML, PDF, PNG", async () => JSON.stringify((await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((s) => s.trim())) === JSON.stringify(["Export", "HTML", "PDF", "PNG"]));
@@ -985,7 +986,7 @@ add("phone-menu", "menu", async (T) => {
   await openMenu(T);
   const sheetEl = T.page.locator(".sheet-menu");
   await T.expect("header shows only 'Edited …' (title is not repeated)", async () => { const t = (await sheetEl.locator(".sheet-title").textContent()).trim(); return /^Edited/.test(t) && !(await sheetEl.innerText()).includes(it.title); });
-  await T.expect("items and order are unchanged", async () => JSON.stringify((await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((s) => s.trim() === "Unpin" ? "Pin" : s.trim())) === JSON.stringify(LABELS));
+  await T.expect("items and order are unchanged", async () => JSON.stringify((await T.page.locator('[role="menu"] [role="menuitem"] .mi-label').allTextContents()).map((s) => s.trim() === "Unpin" ? "Pin" : s.trim())) === JSON.stringify([FLAG, ...LABELS]));
   await T.expect("Archive has the destructive colour", async () => { const c = await T.page.locator('[data-act="Archive"] .mi-label').evaluate((e) => getComputedStyle(e).color); const m = c.match(/\d+/g).map(Number); return m[0] - m[1] > 60 && m[0] - m[2] > 60; });
   await T.shot("phone-menu-top");
   // scroll to the end: the last item is fully visible, clear of the bottom edge and the safe-area padding
@@ -1019,8 +1020,8 @@ add("spaces-real", "spaces", async (T) => {
     await T.expect("phone: no back-to-Artifacts bar over a Space", async () => (await T.page.locator(".viewer.space > .vbar").isVisible()) === false && (await T.page.locator(".viewer.space .back").isVisible()) === false);
     await T.expect("phone: the Space toolbar shows the title", async () => (await T.page.locator(".sp-bar .sp-title").isVisible()) && /sample/i.test(await T.page.locator(".sp-bar .sp-title").textContent()));
     await T.expect("phone: one bar, title and buttons on one row at the top", async () => {
-      const bar = await T.page.locator(".sp-bar").boundingBox(), t = await T.page.locator(".sp-bar .sp-title").boundingBox(), ask = await T.page.locator(".sp-bar button", { hasText: "Ask" }).boundingBox();
-      return bar.y <= 1 && bar.height < 60 && Math.abs((t.y + t.height / 2) - (ask.y + ask.height / 2)) < 6 && ask.x + ask.width <= T.args.width;
+      const bar = await T.page.locator(".sp-bar").boundingBox(), t = await T.page.locator(".sp-bar .sp-title").boundingBox(), more = await T.page.locator(".sp-bar .sp-more").boundingBox();
+      return bar.y <= 1 && bar.height < 60 && Math.abs((t.y + t.height / 2) - (more.y + more.height / 2)) < 6 && more.x + more.width <= T.args.width;
     });
   } else {
     await T.expect("top bar shows the Space title", async () => /sample/i.test(await T.page.locator(".vt-name").textContent()));
@@ -1049,6 +1050,129 @@ add("spaces-real", "spaces", async (T) => {
   if (T.phone) await T.page.goBack(); else await T.page.click(".back");
   await T.expect("back to the hub, Space still listed", async () => { await T.page.waitForSelector(".space-row"); return (await T.page.locator('.space-row[data-id="sample-space"]').count()) === 1; });
 }, { real: true, ignoreConsole: [] });
+
+// ================= Space toolbar: slim at <= 820 px, unchanged on desktop =================
+add("spaces-slim-nav", "spaces", async (T) => {
+  const spaces = await (await T.ctx.request.get(T.base + "/api/plugins/hermes-spaces/spaces")).json().catch(() => ({}));
+  if (!spaces.spaces || !spaces.spaces.some((s) => s.id === "sample-space")) { T.check("dev_server was started with --spaces-root", false, "hermes-spaces router not mounted"); return; }
+  await T.ctx.request.post(T.base + "/__harness/spaces/reset");
+  await T.go("#/s/sample-space");
+  await T.page.waitForSelector(".space-host .sp-root .sp-bar");
+  await T.page.waitForTimeout(400);
+  const vis = async (sel) => T.page.locator(sel).first().isVisible();
+  const barButtons = async () => T.page.$$eval(".sp-bar > button", (els) => els.filter((e) => e.getClientRects().length).map((e) => (e.getAttribute("aria-label") || e.textContent).trim()));
+  if (T.phone) {
+    await T.expect("phone toolbar: only Refresh and the more menu are buttons", async () => JSON.stringify(await barButtons()) === JSON.stringify(["Refresh", "More"]));
+    await T.expect("phone toolbar: the title is there", async () => /sample/i.test(await T.page.locator(".sp-bar .sp-title").textContent()) && await vis(".sp-bar .sp-title"));
+    await T.expect("phone toolbar: Refresh is an icon (no word) and both buttons are 44 px", async () => {
+      const r = await T.page.locator(".sp-bar .sp-refresh").boundingBox(), m = await T.page.locator(".sp-bar .sp-more").boundingBox();
+      return !(await vis(".sp-bar .sp-lbl")) && (await vis(".sp-bar .sp-ico")) && r.width >= 43.5 && r.height >= 43.5 && m.width >= 43.5 && m.height >= 43.5;
+    });
+    await T.expect("phone: no 'Approval jobs (0)' line when there are no jobs", async () => !(await vis(".sp-status")) && !/Approval jobs/.test(await T.page.locator(".sp-root").innerText()));
+    await T.shot("spaces-phone-slim-bar");
+    await T.page.locator(".sp-more").click();
+    await T.expect("phone: the menu lists Versions and Ask", async () => JSON.stringify(await T.page.$$eval(".sp-menu button", (e) => e.map((x) => x.textContent.trim()))) === JSON.stringify([FLAG, "Versions", "Ask"]) && (await vis(".sp-menu")));
+    await T.expect("phone: menu items are 44 px tall and inside the screen", async () => {
+      const bs = await T.page.locator(".sp-menu button").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.height, r.right, window.innerWidth]; }));
+      return bs.every(([h, r, w]) => h >= 43.5 && r <= w);
+    });
+    await T.shot("spaces-phone-menu");
+    await T.page.keyboard.press("Escape");
+    await T.expect("phone: Escape closes the menu", async () => !(await vis(".sp-menu")));
+    await T.page.locator(".sp-more").click();
+    await T.page.locator(".sp-menu button", { hasText: "Ask" }).click();
+    await T.expect("phone: Ask from the menu opens the Ask panel and closes the menu", async () => (await vis(".sp-panel")) && !(await vis(".sp-menu")));
+    await T.page.getByRole("button", { name: "Close", exact: true }).first().click();
+    await T.page.locator(".sp-more").click();
+    await T.page.locator(".sp-menu button", { hasText: "Versions" }).click();
+    await T.expect("phone: Versions from the menu opens the versions dialog", async () => { await T.page.getByRole("dialog").getByRole("heading", { name: "Earlier versions" }).waitFor({ timeout: 5000 }); return true; });
+    await T.page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+    await T.page.locator(".sp-more").click();
+    await T.page.waitForTimeout(300);
+    await T.page.touchscreen.tap(10, 300);   // a real tap (mouse.click is dropped by emulated mobile Chromium after a dialog closes)
+    await T.expect("phone: a tap outside closes the menu", async () => !(await vis(".sp-menu")));
+  } else {
+    await T.expect("desktop toolbar keeps Versions, Refresh, Ask and adds the more menu (it holds only \"This screen isn't working\" here)", async () => JSON.stringify(await barButtons()) === JSON.stringify(["Versions", "Refresh", "Ask", "More"]) && (await vis(".sp-more")));
+    await T.expect("desktop: Refresh keeps its word", async () => (await vis(".sp-bar .sp-lbl")) && !(await vis(".sp-bar .sp-ico")));
+    await T.expect("desktop: the Approval jobs line is still there", async () => /Approval jobs \(\d+\)/.test(await T.page.locator(".sp-status").innerText()));
+  }
+  await T.page.setViewportSize({ width: 820, height: 800 });
+  await T.page.waitForTimeout(150);
+  await T.expect("at 820 px the toolbar is already the slim one", async () => JSON.stringify(await barButtons()) === JSON.stringify(["Refresh", "More"]));
+  await T.page.setViewportSize({ width: 821, height: 800 });
+  await T.page.waitForTimeout(150);
+  await T.expect("at 821 px every button is back (plus the more menu)", async () => JSON.stringify(await barButtons()) === JSON.stringify(["Versions", "Refresh", "Ask", "More"]));
+  await T.page.setViewportSize({ width: T.args.width, height: T.phone ? 844 : 800 });
+}, { real: true, ignoreConsole: [] });
+
+// ================= Space feedback: the page asks, the viewer cleans, the route writes =================
+add("spaces-feedback", "spaces", async (T) => {
+  const spaces = await (await T.ctx.request.get(T.base + "/api/plugins/hermes-spaces/spaces")).json().catch(() => ({}));
+  if (!spaces.spaces || !spaces.spaces.some((s) => s.id === "sample-space")) { T.check("dev_server was started with --spaces-root", false, "hermes-spaces router not mounted"); return; }
+  await T.ctx.request.post(T.base + "/__harness/spaces/reset");
+  const log = async () => (await (await T.ctx.request.get(T.base + "/__harness/spaces/feedback")).json());
+  await T.go("#/s/sample-space");
+  await T.page.waitForSelector(".space-host .sp-root iframe");
+  const sp = T.page.frameLocator(".sp-root iframe");
+  await sp.locator("[data-fb=ok]").waitFor({ timeout: 10000 });
+  await T.expect("nothing is written before anyone taps", async () => (await log()).lines.length === 0);
+  await sp.locator("[data-fb=ok]").click();
+  await T.expect("a Dismiss from the page reaches the log through the viewer and the route", async () => {
+    await sp.locator("#fbresult", { hasText: "saved" }).waitFor({ timeout: 8000 });
+    const l = await log();
+    const ev = l.lines.map((x) => JSON.parse(x));
+    return ev.length === 1 && ev[0].event === "dismiss" && ev[0].kid === "Alpha" && ev[0].item_id === "sch-missing-0123456789" && ev[0].note === "from the sample page"
+      && ev[0].source === (T.phone ? "phone" : "desktop") && /^\d{4}-\d\d-\d\dT/.test(ev[0].ts) && l.mode === 0o600;
+  });
+  await sp.locator("[data-fb=long]").click();
+  await T.expect("a note over 500 characters is refused by the viewer: the page is told, the log is unchanged", async () => {
+    await sp.locator("#fbresult", { hasText: "refused" }).waitFor({ timeout: 8000 });
+    return /500/.test(await sp.locator("#fbresult").innerText()) && (await log()).lines.length === 1;
+  });
+  await sp.locator("[data-fb=ok]").click();
+  await sp.locator("#fbresult", { hasText: "saved" }).waitFor({ timeout: 8000 });
+  await sp.locator("[data-fb=forged]").click();
+  await T.expect("a request with an unknown field is refused and nothing is written", async () => {
+    await sp.locator("#fbresult", { hasText: "refused" }).waitFor({ timeout: 8000 });
+    return /unknown field/.test(await sp.locator("#fbresult").innerText()) && (await log()).lines.length === 2;
+  });
+  const before = (await log()).lines.length;
+  await T.page.evaluate(() => window.postMessage({ type: "hermes-space-feedback", requestId: "x1", payload: { kid: "Alpha", action: "restore", item_id: "sch-missing-0123456789" } }, "*"));
+  await T.page.waitForTimeout(600);
+  await T.expect("a message from another window is ignored (only our own frame may write)", async () => (await log()).lines.length === before);
+  const direct = await T.ctx.request.post(T.base + "/api/plugins/artifact-hub/spaces/sample-space/feedback", { data: { kid: "Mallory", action: "restore", item_id: "sch-missing-0123456789" } });
+  await T.expect("the route itself refuses a kid that is not in the Space", async () => direct.status() === 400 && (await log()).lines.length === before);
+  await T.shot("spaces-feedback");
+}, { real: true, ignoreConsole: [/status of 40[03]/, /status of 413/] });
+
+// ================= a Space's own home-screen identity =================
+add("space-own-page", "spaces", async (T) => {
+  const appUrl = T.base + "/dashboard-plugins/artifact-hub/app/index.html";
+  const pageUrl = T.base + "/dashboard-plugins/artifact-hub/app/s/home-notes/index.html";
+  await T.expect("the Space has its own page, manifest and apple-touch-icon", async () => {
+    const html = await (await T.ctx.request.get(pageUrl)).text();
+    const m = await (await T.ctx.request.get(T.base + "/dashboard-plugins/artifact-hub/app/s/home-notes/manifest.json")).json();
+    const ic = await T.ctx.request.get(T.base + "/dashboard-plugins/artifact-hub/app/s/home-notes/icon-180.png");
+    return /<title>Home Notes<\/title>/.test(html) && /apple-touch-icon" href="icon-180.png"/.test(html) && m.start_url.endsWith("#/s/home-notes") && ic.status() === 200 && ic.headers()["content-type"] === "image/png";
+  });
+  await T.page.goto(appUrl + "#/s/home-notes");
+  await T.expect("opening the Space from the hub page lands on its own page (one replace)", async () => { await T.page.waitForURL(/\/app\/s\/home-notes\/index\.html#\/s\/home-notes$/, { timeout: 8000 }); return (await T.page.title()) === "Home Notes"; });
+  await T.expect("the live document carries the Space's icon, name and manifest", async () => T.page.evaluate(() => {
+    const q = (s, a) => document.querySelector(s).getAttribute(a);
+    return q('link[rel="apple-touch-icon"]', "href") === "icon-180.png" && q('meta[name="apple-mobile-web-app-title"]', "content") === "Home"
+      && q('link[rel="manifest"]', "href") === "manifest.json" && document.documentElement.getAttribute("data-space") === "home-notes";
+  }));
+  await T.expect("the touch icon and manifest load from that page", async () => T.page.evaluate(async () => {
+    const [i, m] = await Promise.all([fetch(document.querySelector('link[rel="apple-touch-icon"]').href), fetch(document.querySelector('link[rel="manifest"]').href)]);
+    const j = await m.json();
+    return i.ok && /png/.test(i.headers.get("content-type")) && j.name === "Home Notes";
+  }));
+  await T.expect("the page boots the viewer (the Space route runs; the harness has no such Space so it says so)", async () => { await T.page.waitForSelector(".space-host, .center-screen", { timeout: 8000 }); return true; });
+  await T.page.goto(appUrl + "#/s/sample-space");
+  await T.expect("a Space with no page of its own opens in place with the hub's identity", async () => { await T.page.waitForSelector(".space-host .sp-root", { timeout: 8000 }); return /\/app\/index\.html#\/s\/sample-space$/.test(T.page.url()) && /Artifacts/.test(await T.page.title()); });
+  await T.page.goto(appUrl + "#/");
+  await T.expect("the hub page still has its own title", async () => (await T.page.title()) === "Artifacts");
+}, { real: true, ignoreConsole: [/status of 404/] });
 
 // ================= deliverables (0.4.0): one card per deliverable, pages inside =================
 const walkthrough = async (T) => (await T.api("/deliverables")).deliverables.find((d) => d.title === "Board walkthrough");
