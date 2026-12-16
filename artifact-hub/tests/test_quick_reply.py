@@ -56,6 +56,23 @@ class TestPattern(unittest.TestCase):
         self.assertEqual(json.loads(m.group(1)), ["Go with rec", "Already done", "Not true any more", "Not now"])
         self.assertIn("QR_GUARD_MS = 2000, QR_UNDO_MS = 6000", js)
 
+    def test_viewer_js_right_list_marks_are_pinned_to_their_own_rows(self):
+        """A mark button must send its own label (Andrew, 2026-12-15: "Missed something" was posted as "Go with rec"). The viewer accepts
+        the three mark texts ONLY on their own #rl-mark-<day>-<key> anchor; the four-text list is unchanged for every other anchor."""
+        js = (APP / "viewer.js").read_text(encoding="utf-8")
+        m = re.search(r"export const RL_MARK_REPLIES = \{(.*?)\};", js, re.S)
+        self.assertTrue(m, "RL_MARK_REPLIES missing: mark buttons would be dead")
+        got = re.findall(r'"([^"]+)": \{ key: "(\w+)", ask: (true|false) \}', m.group(1))
+        self.assertEqual(got, [("Right list", "right", "false"), ("Missed something", "missed", "true"), ("Shouldn't be here", "shouldnt", "true")])
+        self.assertIn(r"const RL_MARK_ANCHOR = /^#rl-mark-\d{4}-\d{2}-\d{2}-(right|missed|shouldnt)$/;", js)
+        self.assertIn("r.key === m[1]", js)                                   # the text must match the row it was tapped on
+        body = js[js.index("async function sendQuickReply"):]
+        body = body[:body.index("\n  }\n")]
+        self.assertIn("const mark = rlMark(text, a.selector);", body)
+        self.assertIn("if (!mark && !QUICK_REPLIES.includes(text)) return;", body)   # anywhere else only the four texts pass
+        self.assertIn("openComposer(a, null, { prefill: text + \": \" });", body)   # the two that need the "what" never send on the tap
+        self.assertLess(body.index("openComposer("), body.index("api.addComment("))
+
     def test_archived_or_plain_items_never_ready(self):
         self.assertTrue(jobs.quick_reply_ready("the-desk-thu-dec-10-ab23", {}))
         self.assertFalse(jobs.quick_reply_ready("the-desk-thu-dec-10-ab23", {"archived": True}))

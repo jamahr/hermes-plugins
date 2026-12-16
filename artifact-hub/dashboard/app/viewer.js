@@ -45,6 +45,12 @@ export function cleanDecisions(d) {
 const DESK_DATED_RE = /^the-desk-(?:\d{4}-\d{2}-\d{2}|(?:mon|tue|wed|thu|fri|sat|sun)-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\d{1,2})(?:-[a-z0-9]{4})?$/;
 export const isQuickReplyItem = (itemId) => DESK_DATED_RE.test(String(itemId || ""));
 export const QUICK_REPLIES = ["Go with rec", "Already done", "Not true any more", "Not now"];
+// W6 right-list marks (2026-12-15: a button's label must equal what it sends). Each text is accepted ONLY on its own mark row
+// (#rl-mark-<day>-<key>), never on any other anchor. "Right list" sends at once; the other two need the "what", so the tap opens
+// the comment composer prefilled "<text>: " on that row and sends nothing until he posts. Apostrophe is plain ASCII.
+export const RL_MARK_REPLIES = { "Right list": { key: "right", ask: false }, "Missed something": { key: "missed", ask: true }, "Shouldn't be here": { key: "shouldnt", ask: true } };
+const RL_MARK_ANCHOR = /^#rl-mark-\d{4}-\d{2}-\d{2}-(right|missed|shouldnt)$/;
+const rlMark = (text, selector) => { const m = RL_MARK_ANCHOR.exec(String(selector || "")); const r = Object.prototype.hasOwnProperty.call(RL_MARK_REPLIES, text) ? RL_MARK_REPLIES[text] : null; return m && r && r.key === m[1] ? r : null; };
 const QR_GUARD_MS = 2000, QR_UNDO_MS = 6000;
 
 // id: the page to open. With dctx ({did}) and no id: the deliverable's cover (or ?p=<page id>), with a page switcher.
@@ -422,7 +428,13 @@ export function mountViewer(root, app, id, params, dctx) {
   async function sendQuickReply(d) {
     const text = typeof d.text === "string" ? d.text.trim() : "";
     const a = cleanAnchor(d.anchor);
-    if (!S.item || S.item.archived || S.version || !isQuickReplyItem(id) || !QUICK_REPLIES.includes(text) || !a || !/^#[A-Za-z][\w-]*$/.test(a.selector)) return;
+    if (!S.item || S.item.archived || S.version || !isQuickReplyItem(id) || !a || !/^#[A-Za-z][\w-]*$/.test(a.selector)) return;
+    const mark = rlMark(text, a.selector);   // a right-list mark text, on its own mark row only
+    if (!mark && !QUICK_REPLIES.includes(text)) return;
+    if (mark && mark.ask) { // needs the "what": open the composer on that row, prefilled; nothing is sent until he posts
+      openComposer(a, null, { prefill: text + ": " });
+      return;
+    }
     const now = Date.now();
     if (qrLast.has(a.selector) && now - qrLast.get(a.selector) < QR_GUARD_MS) return; // double tap
     qrLast.set(a.selector, now);
@@ -509,19 +521,22 @@ export function mountViewer(root, app, id, params, dctx) {
   let composer = null;
   function closeComposer() { if (composer) { const c = composer; composer = null; c.close(); } pending.hidden = true; }
 
-  function openComposer(anchor, rect) {
+  // opts.prefill: start the text box with this (a right-list mark asking "what?"). With no rect (a quick-reply tap sends none) the
+  // composer sits mid-page and there is no dotted outline, since nothing was picked by position.
+  function openComposer(anchor, rect, opts) {
+    opts = opts || {};
     closeComposer();
     anchor = Object.assign({}, anchor, { version: S.item.current_version });
     const fr = frame.getBoundingClientRect();
-    rect = cleanRect(rect);
+    rect = rect ? cleanRect(rect) : { x: fr.width * 0.1, y: fr.height * 0.35, width: fr.width * 0.8, height: 44 };
     const r = { left: fr.left + rect.x, top: fr.top + rect.y, width: rect.width, height: rect.height };
     r.right = r.left + r.width; r.bottom = r.top + r.height;
     // dotted outline over the picked element while writing (numbers only: nothing from the frame is parsed as CSS)
     const sr = stage.getBoundingClientRect();
-    setBox(pending, r.left - sr.left, r.top - sr.top, r.width, r.height);
-    pending.hidden = false;
+    if (opts.prefill) pending.hidden = true;
+    else { setBox(pending, r.left - sr.left, r.top - sr.top, r.width, r.height); pending.hidden = false; }
     const label = (anchor.text || anchor.selector || "this element").replace(/\s+/g, " ").slice(0, 70);
-    const form = buildComposer({ label, onCancel: () => closeComposer(), onPost: async (text, send, btn) => {
+    const form = buildComposer({ label, prefill: opts.prefill, onCancel: () => closeComposer(), onPost: async (text, send, btn) => {
       btn.disabled = true;
       try {
         const res = await api.addComment(id, { anchor, body: text, send_to_agent: send });
@@ -535,6 +550,7 @@ export function mountViewer(root, app, id, params, dctx) {
     if (isPhone()) {
       const sh = openSheet({ title: "Comment", className: "sheet-composer", render: (b) => b.append(form.el), onClose: () => { if (composer && composer.sheet === sh) { composer = null; pending.hidden = true; } } });
       composer = { sheet: sh, close: () => sh.close() };
+      if (opts.prefill) focusEnd(form.el.querySelector("textarea"));
     } else {
       const virt = h("div", { class: "virt-anchor" });
       setBox(virt, r.left, r.top, Math.max(1, r.width), Math.max(1, r.height), "fixed");
@@ -554,12 +570,15 @@ export function mountViewer(root, app, id, params, dctx) {
         }
       }, restoreFocus: false, onClose: () => { virt.remove(); if (composer && composer.pop === pop) { composer = null; pending.hidden = true; } } });
       composer = { pop, close: () => pop.close() };
-      pop.el.querySelector("textarea").focus();
+      const pta = pop.el.querySelector("textarea");
+      if (opts.prefill) focusEnd(pta); else pta.focus();
     }
   }
+  function focusEnd(ta) { if (!ta) return; const go = () => { try { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } catch (_) {} }; go(); setTimeout(go, 60); }
 
-  function buildComposer({ label, onCancel, onPost }) {
-    const ta = h("textarea", { class: "field", rows: "3", placeholder: "Describe what to change, or ask a question", "aria-label": "Comment", maxlength: "4000" });
+  function buildComposer({ label, prefill, onCancel, onPost }) {
+    const ta = h("textarea", { class: "field", rows: "3", placeholder: prefill ? "Say what it was" : "Describe what to change, or ask a question", "aria-label": "Comment", maxlength: "4000" });
+    if (prefill) ta.value = prefill;
     const send = h("input", { type: "checkbox", checked: true, id: "snd" + Math.random().toString(36).slice(2, 6) });
     const post = h("button", { class: "btn primary", type: "button", text: "Post", "data-act": "post" });
     const submit = () => { const t = ta.value.trim(); if (!t) { ta.focus(); return; } onPost(t, send.checked, post); };
